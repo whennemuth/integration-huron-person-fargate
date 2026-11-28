@@ -30,6 +30,11 @@ project [CLAUDE.md](../CLAUDE.md); deployment steps in [docs/CDK_DEPLOYMENT.md](
   EventBridge schedule, or an event from the dashboard), the processor subscriber (chunk files) and the post-processor
   subscriber (delta chunk files).
 - **`Tagging.ts`**: tags applied to the stack and its resources.
+- **`SingletonPlacement.ts`** (`SingletonPlacementAspect`, applied to the whole app in `bin/App.ts`): CDK creates some
+  helpers once per stack, on the stack itself (the bucket notifications handler, the `autoDeleteObjects` provider), so
+  the CloudFormation console's resource tree showed them at the top. The aspect rewrites only their `aws:cdk:path`
+  metadata to sit under the constructs they serve (logical ids unchanged). `cdk diff` ignores that metadata, so check
+  `cdk.out/*.template.json` instead.
 - **`services/`**: per service, its Fargate service, task definition and subscriber Lambda:
   - `chunker/`: `ChunkerService.ts` (also the bulk sync schedule's role, `chunker-schedule-<landscape>`; the
     schedule itself is never deployed: `src/schedule/`),

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { App } from 'aws-cdk-lib/core';
+import { App, Aspects } from 'aws-cdk-lib/core';
 import * as dotenv from 'dotenv';
 import { IContext } from '../context/IContext';
 import { IntegrationHuronPersonLambdaStack } from '../lib/Stack';
@@ -8,6 +8,7 @@ import { getLocalConfig, getStackName } from '../src/Utils';
 import { ConfigManager } from 'integration-huron-person';
 import { createDashboardStack } from '../dashboard/lib/DashboardStacks';
 import { NetworkStack } from '../lib/NetworkStack';
+import { SingletonPlacementAspect } from '../lib/SingletonPlacement';
 
 // Load environment variables from .env file
 dotenv.config();
@@ -15,6 +16,10 @@ dotenv.config();
 const context = require('../context/context.json') as IContext;
 
 const app = new App();
+
+// In every stack, show CDK's stack-wide singletons (the bucket notifications handler, the auto-delete provider) under
+// the constructs they serve in the CloudFormation console's resource tree, not at the top of the stack
+Aspects.of(app).add(new SingletonPlacementAspect());
 const stackName = getStackName(context);
 
 let stack:IntegrationHuronPersonLambdaStack;
