@@ -10,6 +10,7 @@ import { DynamoDbTables } from './DynamoDB';
 import { Config } from 'integration-huron-person';
 import { Simulator } from './Simulator';
 import { HuronPersonSecrets } from './Secrets';
+import { ConsoleTree } from './ConsoleTree';
 import { isMockLandscape, MOCK_LANDSCAPE_PATTERN } from '../src/Utils';
 
 export interface AppConstructProps {
@@ -152,6 +153,8 @@ export class AppConstruct extends Construct {
       removalPolicy: RemovalPolicy.DESTROY,
       autoDeleteObjects: true,
     });
+    // In the CloudFormation console tree, not its logical id (AppChunksBucketEAEA0425, which stays as it is)
+    ConsoleTree.labelBucket(this.chunksBucket, 'AppChunksBucket');
 
     // Apply tags to chunks bucket
     if (tags) {

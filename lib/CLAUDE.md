@@ -35,6 +35,10 @@ project [CLAUDE.md](../CLAUDE.md); deployment steps in [docs/CDK_DEPLOYMENT.md](
   the CloudFormation console's resource tree showed them at the top. The aspect rewrites only their `aws:cdk:path`
   metadata to sit under the constructs they serve (logical ids unchanged). `cdk diff` ignores that metadata, so check
   `cdk.out/*.template.json` instead.
+- **`ConsoleTree.ts`**: the same metadata-only placement, called where a resource is made: the chunks bucket's label
+  (`labelBucket()`; a path ending in `Resource` shows the logical id) and each notification permission's label under
+  the bucket's `Notifications` (`placeNotificationPermission()`, after `addEventNotification()`). Never rename a
+  resource's logical id for a better label: that replaces it (for the named chunks bucket, the deploy fails).
 - **`services/`**: per service, its Fargate service, task definition and subscriber Lambda:
   - `chunker/`: `ChunkerService.ts` (also the bulk sync schedule's role, `chunker-schedule-<landscape>`; the
     schedule itself is never deployed: `src/schedule/`),

@@ -6,6 +6,7 @@ import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
 import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { EventType, IBucket } from 'aws-cdk-lib/aws-s3';
 import { LambdaDestination } from 'aws-cdk-lib/aws-s3-notifications';
+import { ConsoleTree } from '../../ConsoleTree';
 import { Construct } from 'constructs';
 import { FUNCTION_BASE_NAME } from '../../../src/post-processing/PostProcessorSubscriber';
 import { IContext } from '../../../context/IContext';
@@ -164,6 +165,7 @@ export class PostProcessorSubscribingLambda extends Construct {
         suffix: '_processing_complete.json', // Only marker files
       }
     );
+    ConsoleTree.placeNotificationPermission(props.chunksBucket, this.function, 'AllowPostProcessorFunction');
 
     // Apply any resource-specific tags - tags not defined in IContext.TAGS
     if (props.tags) {

@@ -8,6 +8,7 @@ import { EventType, IBucket } from 'aws-cdk-lib/aws-s3';
 import { LambdaDestination } from 'aws-cdk-lib/aws-s3-notifications';
 import { Construct } from 'constructs';
 import { FUNCTION_BASE_NAME } from '../../../src/processing/ProcessorSubscriber';
+import { ConsoleTree } from '../../ConsoleTree';
 
 export interface ProcessorSubscribingLambdaProps {
   vpc: IVpc;
@@ -99,6 +100,7 @@ export class ProcessorSubscribingLambda extends Construct {
         suffix: '.ndjson',
       }
     );
+    ConsoleTree.placeNotificationPermission(props.chunksBucket, this.function, 'AllowProcessorFunction');
 
     if (props.tags) {
       Object.entries(props.tags).forEach(([key, value]) => {
