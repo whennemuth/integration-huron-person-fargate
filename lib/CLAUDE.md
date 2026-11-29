@@ -30,10 +30,12 @@ project [CLAUDE.md](../CLAUDE.md); deployment steps in [docs/CDK_DEPLOYMENT.md](
   EventBridge schedule, or an event from the dashboard), the processor subscriber (chunk files) and the post-processor
   subscriber (delta chunk files).
 - **`Tagging.ts`**: tags applied to the stack and its resources.
-- **`SingletonPlacement.ts`** (`SingletonPlacementAspect`, applied to the whole app in `bin/App.ts`): CDK creates some
-  helpers once per stack, on the stack itself (the bucket notifications handler, the `autoDeleteObjects` provider), so
-  the CloudFormation console's resource tree showed them at the top. The aspect rewrites only their `aws:cdk:path`
-  metadata to sit under the constructs they serve (logical ids unchanged). `cdk diff` ignores that metadata, so check
+- **`SingletonPlacement.ts`** (`SingletonPlacementAspect.applyTo(app)` in `bin/App.ts`): CDK creates some helpers once
+  per stack, on the stack itself (the bucket notifications handler, the `autoDeleteObjects`, cross-region reader and
+  `BucketDeployment` providers), so the CloudFormation console's resource tree showed them at the top under long ids.
+  The aspect rewrites only their `aws:cdk:path` metadata, to sit under the constructs they serve with the concise
+  labels in `STACK_SINGLETONS` (logical ids unchanged). It places each resource as it visits it, since other aspects
+  add resources to the singletons during synthesis. `cdk diff` ignores that metadata, so check
   `cdk.out/*.template.json` instead.
 - **`ConsoleTree.ts`**: the same metadata-only placement, called where a resource is made: the chunks bucket's label
   (`labelBucket()`; a path ending in `Resource` shows the logical id) and each notification permission's label under

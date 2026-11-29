@@ -1,14 +1,19 @@
-import { App, Aspects, RemovalPolicy, Stack } from 'aws-cdk-lib';
+import { App, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import { Code, Function, Runtime } from 'aws-cdk-lib/aws-lambda';
 import { Bucket, EventType } from 'aws-cdk-lib/aws-s3';
 import { LambdaDestination } from 'aws-cdk-lib/aws-s3-notifications';
+import { BucketDeployment, Source } from 'aws-cdk-lib/aws-s3-deployment';
+import { RetentionDays } from 'aws-cdk-lib/aws-logs';
+import { CustomResourceConfig } from 'aws-cdk-lib/custom-resources';
 import * as cxapi from 'aws-cdk-lib/cx-api';
 import { Construct } from 'constructs';
 import { SingletonPlacementAspect } from '../lib/SingletonPlacement';
 
 const NOTIFICATIONS_HANDLER = 'BucketNotificationsHandler050a0587b7544547bf325f094a3db834';
 const AUTO_DELETE_PROVIDER = 'Custom::S3AutoDeleteObjectsCustomResourceProvider';
+const AUTO_DELETE_LOGICAL_ID = 'CustomS3AutoDeleteObjectsCustomResourceProvider';
+const DEPLOYMENT_LOGICAL_ID = 'CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C';
 
 /** Each resource's logical id mapped to its `aws:cdk:path` metadata. */
 const pathsOf = (stack: Stack): Record<string, string | undefined> => {
@@ -16,12 +21,16 @@ const pathsOf = (stack: Stack): Record<string, string | undefined> => {
   return Object.fromEntries(Object.entries(resources).map(([id, r]) => [id, r.Metadata?.[cxapi.PATH_METADATA_KEY]]));
 };
 
-const pathsUnder = (paths: Record<string, string | undefined>, segment: string): string[] =>
-  Object.values(paths).filter((p): p is string => !!p && p.includes(`/${segment}/`)).sort();
+/** The paths of the resources whose logical ids start with the given prefix. */
+const pathsOfIds = (paths: Record<string, string | undefined>, logicalIdPrefix: string): (string | undefined)[] =>
+  Object.entries(paths).filter(([id]) => id.startsWith(logicalIdPrefix)).map(([, p]) => p).sort();
 
-const newStack = (pathMetadata = true): Stack => {
-  const app = new App({ context: { [cxapi.PATH_METADATA_ENABLE_CONTEXT]: pathMetadata } });
-  Aspects.of(app).add(new SingletonPlacementAspect());
+/** The project's feature flags (cdk.json), e.g. the ones that give a Lambda its own log group */
+const PROJECT_CONTEXT: Record<string, unknown> = require('../cdk.json').context;
+
+const newStack = (pathMetadata = true, context: Record<string, unknown> = {}): Stack => {
+  const app = new App({ context: { ...context, [cxapi.PATH_METADATA_ENABLE_CONTEXT]: pathMetadata } });
+  SingletonPlacementAspect.applyTo(app);
   return new Stack(app, 'TestStack');
 };
 
@@ -41,13 +50,13 @@ describe('SingletonPlacementAspect', () => {
 
     const paths = pathsOf(stack);
 
-    expect(pathsUnder(paths, NOTIFICATIONS_HANDLER)).toEqual([
-      `TestStack/App/ChunksBucket/Notifications/${NOTIFICATIONS_HANDLER}/Resource`,
-      `TestStack/App/ChunksBucket/Notifications/${NOTIFICATIONS_HANDLER}/Role/Resource`,
+    expect(pathsOfIds(paths, NOTIFICATIONS_HANDLER)).toEqual([
+      'TestStack/App/ChunksBucket/Notifications/Handler/Function',
+      'TestStack/App/ChunksBucket/Notifications/Handler/Role',
     ]);
-    expect(pathsUnder(paths, AUTO_DELETE_PROVIDER)).toEqual([
-      `TestStack/App/ChunksBucket/AutoDeleteObjectsCustomResource/${AUTO_DELETE_PROVIDER}/Handler`,
-      `TestStack/App/ChunksBucket/AutoDeleteObjectsCustomResource/${AUTO_DELETE_PROVIDER}/Role`,
+    expect(pathsOfIds(paths, AUTO_DELETE_LOGICAL_ID)).toEqual([
+      'TestStack/App/ChunksBucket/AutoDeleteObjectsCustomResource/AutoDeleteProvider/Function',
+      'TestStack/App/ChunksBucket/AutoDeleteObjectsCustomResource/AutoDeleteProvider/Role',
     ]);
     // Only the metadata moves: the logical ids stay those of singletons on the stack, so nothing is replaced
     expect(Object.keys(paths)).toEqual(expect.arrayContaining([
@@ -64,9 +73,9 @@ describe('SingletonPlacementAspect', () => {
     autoDeleteBucket(edge, 'LogsBucket');
     autoDeleteBucket(new Construct(edge, 'Context'), 'ConfigBucket');
 
-    expect(pathsUnder(pathsOf(stack), AUTO_DELETE_PROVIDER)).toEqual([
-      `TestStack/Edge/${AUTO_DELETE_PROVIDER}/Handler`,
-      `TestStack/Edge/${AUTO_DELETE_PROVIDER}/Role`,
+    expect(pathsOfIds(pathsOf(stack), AUTO_DELETE_LOGICAL_ID)).toEqual([
+      'TestStack/Edge/AutoDeleteProvider/Function',
+      'TestStack/Edge/AutoDeleteProvider/Role',
     ]);
   });
 
@@ -75,10 +84,42 @@ describe('SingletonPlacementAspect', () => {
     autoDeleteBucket(new Construct(stack, 'One'), 'Bucket');
     autoDeleteBucket(new Construct(stack, 'Two'), 'Bucket');
 
-    expect(pathsUnder(pathsOf(stack), AUTO_DELETE_PROVIDER)).toEqual([
+    expect(pathsOfIds(pathsOf(stack), AUTO_DELETE_LOGICAL_ID)).toEqual([
       `TestStack/${AUTO_DELETE_PROVIDER}/Handler`,
       `TestStack/${AUTO_DELETE_PROVIDER}/Role`,
     ]);
+  });
+
+  it('places the bucket deployment handler under its custom resource, with concise labels', () => {
+    const stack = newStack(true, PROJECT_CONTEXT);
+    const context = new Construct(stack, 'Context');
+    new BucketDeployment(context, 'ConfigDeployment', {
+      destinationBucket: new Bucket(context, 'ConfigBucket'),
+      sources: [Source.data('config.json', '{}')],
+    });
+    // As the Shibboleth construct does: it gives the handler a log group of its own (`Resource/logGroup`)
+    CustomResourceConfig.of(stack).addLogRetentionLifetime(RetentionDays.ONE_WEEK);
+
+    expect(pathsOfIds(pathsOf(stack), DEPLOYMENT_LOGICAL_ID)).toEqual([
+      'TestStack/Context/ConfigDeployment/CustomResource/DeploymentProvider/DefaultLogGroup',
+      'TestStack/Context/ConfigDeployment/CustomResource/DeploymentProvider/Function',
+      'TestStack/Context/ConfigDeployment/CustomResource/DeploymentProvider/LogGroup',
+      'TestStack/Context/ConfigDeployment/CustomResource/DeploymentProvider/Role',
+      'TestStack/Context/ConfigDeployment/CustomResource/DeploymentProvider/RolePolicy',
+    ]);
+  });
+
+  it('leaves bucket deployment handlers in place when there is more than one', () => {
+    const stack = newStack();
+    const bucket = new Bucket(stack, 'Bucket');
+    new BucketDeployment(new Construct(stack, 'A'), 'Deployment', { destinationBucket: bucket, sources: [Source.data('a', 'a')] });
+    new BucketDeployment(new Construct(stack, 'B'), 'Deployment', {
+      destinationBucket: bucket, sources: [Source.data('b', 'b')], memoryLimit: 512,
+    });
+
+    const paths = pathsOfIds(pathsOf(stack), DEPLOYMENT_LOGICAL_ID);
+    expect(paths.length).toBeGreaterThan(0);
+    expect(paths.every(p => p!.startsWith('TestStack/Custom::CDKBucketDeployment'))).toBe(true);
   });
 
   it('adds no path metadata when the app is synthesized without it', () => {
