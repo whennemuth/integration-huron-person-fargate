@@ -27,6 +27,7 @@ import { MetadataFactoryForBootstrap } from '../chunking/metadata';
 import { StandardMetadataUtils } from '../chunking/metadata/MetadataUtils';
 import { DeletionOutcome, StatisticsTable } from '../dynamodb/StatisticsTable';
 import { AbstractDeferredDeleteHandler } from './AbstractDeferredDeleteHandler';
+import { loggableError } from 'integration-huron-person';
 
 export type TaskParameters = {
   createdAt?: string; // Timestamp from chunker metadata (when chunking started)
@@ -102,7 +103,7 @@ export abstract class AbstractPostProcessor {
         console.log('Task parameters from SQS:', JSON.stringify(body));
         return body;
       } catch (error) {
-        console.error('Error reading from SQS queue:', error);
+        console.error('Error reading from SQS queue:', loggableError(error));
         return null;
       }  
     }
@@ -246,8 +247,7 @@ export abstract class AbstractPostProcessor {
       exitCode = 0;
 
     } catch (error: any) {
-      console.error('\n✗ Post-processing failed:', error.message);
-      console.error(error.stack);
+      console.error('\n✗ Post-processing failed:', loggableError(error));
       exitCode = 1;
     } finally {
       timer.stop();

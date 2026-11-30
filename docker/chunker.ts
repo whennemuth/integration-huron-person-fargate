@@ -45,7 +45,7 @@
 
 import { Message } from '@aws-sdk/client-sqs';
 import { TestEnvironment, Timer } from 'integration-core';
-import { Config } from 'integration-huron-person';
+import { Config, loggableError } from 'integration-huron-person';
 import { ChunkerQueue } from '../src/chunking/ChunkerQueue';
 import { ChunkFromAPI } from '../src/chunking/fetch/ChunkFromAPI';
 import { ChunkFromS3 } from '../src/chunking/filedrop/ChunkFromS3';
@@ -468,7 +468,7 @@ export async function main() {
     await chunker.runChunking(chunkFromParams);
   }
   catch (error) {
-    console.error('Error in chunking process:', error);
+    console.error('Error in chunking process:', loggableError(error));
     const chunkDirectory = chunker?.getChunkDirectory?.();
     if (chunkDirectory) {
       try {

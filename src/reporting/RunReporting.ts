@@ -1,5 +1,5 @@
 import { PersonHistoryChangeType } from 'integration-core';
-import { Config } from 'integration-huron-person';
+import { Config, loggableError } from 'integration-huron-person';
 import { MetadataForS3 } from '../chunking/metadata/MetadataForS3';
 import { Flags, TerminalError } from '../chunking/metadata/IMetadataStorage';
 import { PersonHistoryRecord, PersonHistoryTable } from '../dynamodb/PersonHistoryTable';
@@ -197,7 +197,7 @@ export class RunReporting {
     try {
       return { reactivated: await this.personHistoryTable.countChangesInSyncRun(syncRunId, 'REACTIVATED') };
     } catch (error) {
-      console.warn(`Could not count the reactivations of run ${syncRunId}:`, error);
+      console.warn(`Could not count the reactivations of run ${syncRunId}:`, loggableError(error));
       return {};
     }
   }

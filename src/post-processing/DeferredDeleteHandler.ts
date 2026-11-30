@@ -1,6 +1,6 @@
 import { S3 } from '@aws-sdk/client-s3';
 import { BasicPushAllOperation, FieldSet, TestEnvironment } from "integration-core";
-import { BasicCache, Cache, Config, ConfigManager, FieldDefinitions, HuronPersonDataTarget, ReadPerson, TargetPersonDeleteType } from "integration-huron-person";
+import { BasicCache, Cache, Config, ConfigManager, FieldDefinitions, HuronPersonDataTarget, loggableError, ReadPerson, TargetPersonDeleteType } from "integration-huron-person";
 import * as readline from 'readline';
 import { Readable } from 'stream';
 import { TrackingTargetApiErrorProcessor } from "../ApiErrorTracking";
@@ -207,8 +207,7 @@ export class DeferredDeleteHandler {
       };
 
     } catch (error: any) {
-      console.error(`Failed to process soft deletes: ${error.message}`);
-      console.error(error.stack);
+      console.error('Failed to process soft deletes:', loggableError(error));
       throw error;
     }
   }

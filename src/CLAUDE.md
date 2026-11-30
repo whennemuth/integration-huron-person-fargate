@@ -42,6 +42,13 @@ folders' files. Several table harnesses offer a
 
 ## Pitfalls
 
+- **Log errors with `loggableError(error)`** (from integration-huron-person), never the error object or
+  `error.stack`: an AxiosError from the source or target carries its request headers (the API key, the bearer token),
+  and a multi-line dump is one log entry per line. It gives one line of JSON, stack included, with credentials
+  redacted. Exception: code bundled into the processor subscriber or target simulator Lambdas
+  (`ProcessorSubscriber.ts`, `TargetSimulator.ts`, `dynamodb/DynamoDBTable.ts`), whose bundles don't include
+  integration-huron-person; their errors are AWS SDK errors, which carry no credentials.
+
 - **Turning a subscriber off**: a subscriber Lambda with `DRY_RUN=true` logs what it would do and sends nothing (the
   chunker subscriber: no chunker messages; the processor subscriber: chunk files aren't processed). It stays that way
   until set back; the Runner's decorators and `ServiceToggler` set it (`src/runner/CLAUDE.md`), or:

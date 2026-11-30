@@ -59,7 +59,8 @@ import {
   HuronPersonIntegration,
   PersonRecordProcessor,
   S3DataSourceConfig,
-  TargetApiErrorEventProcessor
+  TargetApiErrorEventProcessor,
+  loggableError
 } from 'integration-huron-person';
 import type { StaticMapUsage } from 'integration-huron-person/dist/types/src/data-mapper/DataMapper';
 import { SyncPopulation } from '../../docker/chunkTypes';
@@ -340,8 +341,7 @@ export async function main(queueReader: QueueReader, personRecordProcessor?: Per
     console.log('✓ DynamoDB tables updated (no marker files needed)');
 
   } catch (error: any) {
-    console.error(`\n✗ Processing chunk: s3://${bucketName}/${s3Key} failed:`, error.message);
-    console.error(error.stack);
+    console.error(`\n✗ Processing chunk: s3://${bucketName}/${s3Key} failed:`, loggableError(error));
     // Store error for reporting in finally block
     processingError = error;
   } finally {
@@ -482,7 +482,7 @@ if (require.main === module) {
 
   const queueReader = QueueReader.getInstance();
   main(queueReader).catch(error => {
-    console.error('Fatal error in processor:', error);
+    console.error('Fatal error in processor:', loggableError(error));
     process.exit(1);
   });
 }

@@ -9,6 +9,7 @@ import { CHUNKER_COUNTER_NAME, CHUNK_ORDINAL_COUNTER_NAME } from '../ChunkerQueu
 import { RunStarter, StartedBy } from '../StartedBy';
 import type { ProcessorCapacityRecord } from '../ProcessorCapacityRecord';
 import { PreviousStateSource, requirePreviousStateSource } from '../PreviousStateSource';
+import { loggableError } from 'integration-huron-person';
 
 export type QueueSeederParams = {
   stackId?: string, 
@@ -230,7 +231,7 @@ export class QueueSeeder {
         successCount++;
       } 
       catch (error) {
-        console.error(`   ✗ Failed to send message ${i + 1}/${messagesToSeed} (offset=${offset}):`, error);
+        console.error(`   ✗ Failed to send message ${i + 1}/${messagesToSeed} (offset=${offset}):`, loggableError(error));
         errors.push({ messageIndex: i + 1, offset, error });
         
         // Decide whether to continue or abort
@@ -342,7 +343,7 @@ async function main() {
       console.log(`\n✅ Queue seeding completed successfully: ${successCount}/${messagesToSeed} messages sent\n`);
       process.exit(0);
     } catch (error) {
-      console.error('\n❌ Queue seeding failed:', error);
+      console.error('\n❌ Queue seeding failed:', loggableError(error));
       process.exit(1);
     }
   })();

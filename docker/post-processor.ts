@@ -68,6 +68,7 @@ import { TestEnvironment } from 'integration-core';
 import { IContext } from '../context/IContext';
 import { PostProcessorForDynamoDB } from '../src/post-processing/PostProcessorForDynamoDB';
 import { PostProcessorForS3 } from '../src/post-processing/PostProcessorForS3';
+import { loggableError } from 'integration-huron-person';
 
 /**
  * Route to appropriate post-processor based on storage mode (PREVIOUS_STORAGE_TYPE, as the processor router does).
@@ -137,7 +138,7 @@ if (require.main === module) {
   ].forEach(testEnvironment.getVar);
 
   main().catch(error => {
-    console.error('Fatal error in post-processor router:', error);
+    console.error('Fatal error in post-processor router:', loggableError(error));
     process.exit(1);
   });
 }

@@ -1,6 +1,7 @@
 
 import { Readable } from 'stream';
 import { TestEnvironment } from 'integration-core';
+import { loggableError } from 'integration-huron-person';
 
 export type IPersonArrayWrapper = {
   detectPersonArrayPath(key: string): Promise<string | undefined>;
@@ -94,7 +95,7 @@ export class PersonArrayWrapper implements IPersonArrayWrapper {
         });
 
       } catch (error) {
-        console.error(`Error initiating detection stream for ${key}:`, error);
+        console.error(`Error initiating detection stream for ${key}:`, loggableError(error));
         resolve(undefined);
       }
     });

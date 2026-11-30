@@ -58,6 +58,7 @@ import { TestEnvironment } from 'integration-core';
 import { ConfigManager, ReadPerson, getLocalConfig, TargetApiErrorEventProcessor } from "integration-huron-person";
 import { DynamoDBClient, PutItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall } from '@aws-sdk/util-dynamodb';
+import { loggableError } from 'integration-huron-person';
 
 // Define ErrorEventDetails locally since it's not exported from integration-huron-person
 export interface ErrorEventDetails {
@@ -287,7 +288,7 @@ export class TrackingTargetApiErrorProcessor implements TargetApiErrorEventProce
       isThrottled,
       detailsObj: { hrn, sourceIdentifier, message: detailsMessage }
     }).catch(err => {
-      console.error('[TrackingTargetApiErrorProcessor] Failed to write error event to DynamoDB:', err);
+      console.error('[TrackingTargetApiErrorProcessor] Failed to write error event to DynamoDB:', loggableError(err));
     });
   }
 
@@ -373,7 +374,7 @@ export class TrackingTargetApiErrorProcessor implements TargetApiErrorEventProce
         console.log('[TrackingTargetApiErrorProcessor] Statistics written to DynamoDB');
       }
     } catch (err) {
-      console.error('[TrackingTargetApiErrorProcessor] Failed to write statistics to DynamoDB:', err);
+      console.error('[TrackingTargetApiErrorProcessor] Failed to write statistics to DynamoDB:', loggableError(err));
       throw err;
     }
   }

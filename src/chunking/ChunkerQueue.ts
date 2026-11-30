@@ -6,6 +6,7 @@ import { handleApiEvent } from "./fetch/ChunkerApiSubscriber";
 import { TaskParameters } from "./fetch/ChunkFromAPI";
 import { SyncPopulation } from "../../docker/chunkTypes";
 import { PreviousStateSource, requirePreviousStateSource } from "./PreviousStateSource";
+import { loggableError } from 'integration-huron-person';
 
 export type ChunkerQueueParams = {
   isEcsTask: boolean,
@@ -130,7 +131,7 @@ export class ChunkerQueue {
   
       return message;
     } catch (error) {
-      console.error('Error reading from SQS queue:', error);
+      console.error('Error reading from SQS queue:', loggableError(error));
       this.message = undefined;
       return undefined;
     }
@@ -176,7 +177,7 @@ export class ChunkerQueue {
         : console.warn('✗ Failed to delete message from queue:', output);
     }
     catch (error) {
-      console.error('Error deleting message from SQS queue:', error);
+      console.error('Error deleting message from SQS queue:', loggableError(error));
     }
   }
 
@@ -203,7 +204,7 @@ export class ChunkerQueue {
         }
         return undefined;
       } catch (error) {
-        console.error('Error reading from SQS queue:', error);
+        console.error('Error reading from SQS queue:', loggableError(error));
       }
     }
     return undefined;
@@ -315,7 +316,7 @@ export class ChunkerQueue {
 
       return true;
     } catch (error) {
-      console.error('Error sending next chunking message to SQS queue:', error);
+      console.error('Error sending next chunking message to SQS queue:', loggableError(error));
       return false;
     }
   }
@@ -433,7 +434,7 @@ async function main() {
       process.exit(1);
     }
   } catch (error) {
-    console.error('\n❌ Error during test harness execution:', error);
+    console.error('\n❌ Error during test harness execution:', loggableError(error));
     process.exit(1);
   }
 }

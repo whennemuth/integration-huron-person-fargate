@@ -47,7 +47,8 @@ import {
   HuronPersonIntegration,
   PersonRecordProcessor,
   S3DataSourceConfig,
-  TargetApiErrorEventProcessor
+  TargetApiErrorEventProcessor,
+  loggableError
 } from 'integration-huron-person';
 import type { StaticMapUsage } from 'integration-huron-person/dist/types/src/data-mapper/DataMapper';
 import { SyncPopulation } from '../../docker/chunkTypes';
@@ -392,8 +393,7 @@ export async function main(queueReader: QueueReader, personRecordProcessor?: Per
     console.log('\n✓ Chunk processing completed successfully');
 
   } catch (error: any) {
-    console.error(`\n✗ Processing chunk: s3://${bucketName}/${s3Key} failed:`, error.message);
-    console.error(error.stack);
+    console.error(`\n✗ Processing chunk: s3://${bucketName}/${s3Key} failed:`, loggableError(error));
     // Store error for marker creation in finally block
     processingError = error;
   } finally {

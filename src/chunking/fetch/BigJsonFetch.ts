@@ -5,7 +5,8 @@ import {
   BuCdmPeopleDataSourceBatch,
   ResponseProcessor,
   ConfigManager,
-  AxiosResponseStreamFilter
+  AxiosResponseStreamFilter,
+  loggableError
 } from 'integration-huron-person';
 import { IPersonArrayWrapper, PersonArrayWrapper } from "../PersonArrayWrapper";
 import { FileSystemStorageAdapter, IStorageAdapter, S3StorageAdapter } from "../../storage";
@@ -620,8 +621,7 @@ if (require.main === module) {
           console.log(`✓ Created ${result.chunkCount} chunks with ${result.totalRecords} person records:`);
           result.chunkKeys.forEach(key => console.log(`  - ${key}`));
         } catch (error: any) {
-          console.error(`✗ Error: ${error.message}`);
-          console.error(error.stack);
+          console.error('✗ Error:', loggableError(error));
         }
         break;
 
@@ -669,8 +669,7 @@ if (require.main === module) {
           console.log(`\n✓ Created ${result.chunkCount} chunks with ${result.totalRecords} person records:`);
           result.chunkKeys.forEach(key => console.log(`  - s3://${chunksBucket}/${key}`));
         } catch (error: any) {
-          console.error(`✗ Error: ${error.message}`);
-          console.error(error.stack);
+          console.error('✗ Error:', loggableError(error));
         }
         break;
     }

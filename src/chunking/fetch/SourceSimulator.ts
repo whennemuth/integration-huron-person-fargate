@@ -101,7 +101,7 @@
 // See: https://docs.aws.amazon.com/lambda/latest/dg/urls-invocation.html
 import { GetFunctionUrlConfigCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { APIGatewayProxyEventV2, APIGatewayProxyResultV2, Context } from 'aws-lambda';
-import { ConfigManager, DataSourceConfig, EndpointConfigForApiKey } from 'integration-huron-person';
+import { ConfigManager, DataSourceConfig, EndpointConfigForApiKey, loggableError } from 'integration-huron-person';
 import { AbstractAtomicCounter } from '../../dynamodb/AtomicCounter';
 
 /**
@@ -383,7 +383,7 @@ async function getApiKeys(): Promise<string[]> {
     console.log(`Successfully retrieved and cached ${cachedApiKeys.length} distinct API key(s) from Secrets Manager`);
     return cachedApiKeys;
   } catch (error) {
-    console.error('Error retrieving API keys from Secrets Manager via ConfigManager:', error);
+    console.error('Error retrieving API keys from Secrets Manager via ConfigManager:', loggableError(error));
     return [];
   }
 }

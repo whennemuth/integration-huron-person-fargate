@@ -2,6 +2,7 @@ import { LambdaFunctionEnvironmentVariable } from "./LambdaFunctionEnvironmentVa
 import { FUNCTION_BASE_NAME as chunkerFunctionBaseName } from "../chunking/fetch/ChunkerApiSubscriber";
 import { FUNCTION_BASE_NAME as processorFunctionBaseName } from "../processing/ProcessorSubscriber";
 import { TestEnvironment } from "integration-core";
+import { loggableError } from 'integration-huron-person';
 
 export enum ServiceToDisable { CHUNKER, PROCESSOR }
 
@@ -267,7 +268,7 @@ async function main() {
         console.error(`Unhandled task: ${task}`);
     }
   } catch (error) {
-    console.error(`\n❌ Error executing task ${task}:`, error);
+    console.error(`\n❌ Error executing task ${task}:`, loggableError(error));
     throw error;
   }
 }
@@ -337,7 +338,7 @@ if (require.main === module) {
   ].forEach(testEnvironment.getVar);
 
   main().catch(error => {
-    console.error('Fatal error in test harness:', error);
+    console.error('Fatal error in test harness:', loggableError(error));
     process.exit(1);
   });
 }

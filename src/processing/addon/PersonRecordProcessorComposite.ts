@@ -1,4 +1,4 @@
-import { PersonRecordProcessor } from 'integration-huron-person';
+import { PersonRecordProcessor, loggableError } from 'integration-huron-person';
 import { AbstractPersonRecordProcessor, Addon } from './AbstractAddonPersonProcessor';
 
 /**
@@ -23,7 +23,7 @@ export class PersonRecordProcessorComposite extends AbstractPersonRecordProcesso
         await processor.processRecord(record);
       } catch (error) {
         // Don't let one addon's failure prevent the others from running
-        console.error(`personRecordProcessor addon ${processor.addon} failed:`, error);
+        console.error(`personRecordProcessor addon ${processor.addon} failed:`, loggableError(error));
       }
     }
   }

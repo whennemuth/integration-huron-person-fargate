@@ -2,6 +2,7 @@ import { HeadObjectCommand } from "@aws-sdk/client-s3";
 import { IContext } from "../context/IContext";
 import { Config, ConfigManager, log, warn, error} from "integration-huron-person";
 import { S3StreamProvider } from "integration-core";
+import { loggableError } from 'integration-huron-person';
 
 /**
  * @returns The name of the stack
@@ -94,7 +95,7 @@ export const getLocalConfig = (params?: { projectFolder?: string, configFileName
     return require('path').resolve(workspaceFolder, `../${projectFolder}/${configFileName}`);
   }
   catch (error) {
-    console.error('Error determining local config path:', error);
+    console.error('Error determining local config path:', loggableError(error));
     return undefined;
   }
 }
