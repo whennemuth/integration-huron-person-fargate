@@ -1,4 +1,4 @@
-import { DeleteMessageCommand, DeleteMessageCommandInput, DeleteMessageCommandOutput, Message, ReceiveMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
+import { ChangeMessageVisibilityCommand, DeleteMessageCommand, DeleteMessageCommandInput, DeleteMessageCommandOutput, Message, ReceiveMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { TestEnvironment } from "integration-core";
 import { AbstractAtomicCounter } from "../dynamodb/AtomicCounter";
 import { ApiChunkerEvent } from "./ChunkerSubscriber";
@@ -179,6 +179,39 @@ export class ChunkerQueue {
     catch (error) {
       console.error('Error deleting message from SQS queue:', loggableError(error));
     }
+  }
+
+  /** How often keepMessageVisible() extends the message's visibility, and to how long from then */
+  public static readonly VISIBILITY_HEARTBEAT_MS = 5 * 60_000;
+  public static readonly VISIBILITY_EXTENSION_SECONDS = 15 * 60;
+
+  /**
+   * Keep this task's message hidden from other tasks while it does something long before it would delete it (waiting
+   * up to an hour for the run's current terms: src/chunking/RunCurrentTerms.ts). A chunker task deletes its message
+   * only when it finishes, and the queue's visibility timeout (15 minutes) would otherwise hand the message to another
+   * task meanwhile. Extends the visibility every VISIBILITY_HEARTBEAT_MS; a failed extension is only logged.
+   * @returns a function that stops the heartbeat; a no-op without a queue or a message (a local run)
+   */
+  public keepMessageVisible = (message?: Message): (() => void) => {
+    const { QueueUrl, region } = this;
+    const receiptHandle = (message ?? this.message)?.ReceiptHandle;
+    if (!QueueUrl || !receiptHandle) {
+      return () => undefined;
+    }
+    const sqsClient = new SQSClient({ region });
+    const extend = async () => {
+      try {
+        await sqsClient.send(new ChangeMessageVisibilityCommand({
+          QueueUrl, ReceiptHandle: receiptHandle, VisibilityTimeout: ChunkerQueue.VISIBILITY_EXTENSION_SECONDS
+        }));
+        console.log(`Message visibility extended by ${ChunkerQueue.VISIBILITY_EXTENSION_SECONDS} seconds`);
+      } catch (error) {
+        console.warn('Could not extend the message\'s visibility:', loggableError(error));
+      }
+    };
+    const timer = setInterval(() => { void extend(); }, ChunkerQueue.VISIBILITY_HEARTBEAT_MS);
+    timer.unref?.();
+    return () => clearInterval(timer);
   }
 
   /**

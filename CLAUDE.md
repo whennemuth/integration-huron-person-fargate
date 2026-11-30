@@ -67,6 +67,10 @@ All chunking modules use `TestEnvironment` from `integration-core`; harness pref
   and gets the person; every later fetch gets an empty batch. Chaining and end detection then run unchanged.
 - `docker/chunker.ts` checks whether the run has reached its end at start-up and again just before fetching
   (`cancelIfAlreadyFinished()`), since the person cache can take minutes.
+- **A run's current terms are fetched once, before any chunk**: one chunker task wins `CURRENT_TERMS_FETCH_CLAIM` and
+  fetches them (up to 12 attempts of the endpoint's 5-minute timeout); the other tasks wait, keeping their queue
+  messages hidden; the processors read them. A terms failure fails the run (`src/chunking/RunCurrentTerms.ts`;
+  [docs/CHUNKING_END_AND_FAILURE.md](docs/CHUNKING_END_AND_FAILURE.md#a-runs-current-terms-are-fetched-once)).
 - A chunk can exist before the run's person cache (a task that finds the cache lock held skips the build). Processors
   wait for it in `PersonCacheLookup` and, failing that, look people up in Huron directly; that lookup never throws.
 

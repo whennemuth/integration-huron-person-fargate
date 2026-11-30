@@ -145,3 +145,32 @@ Deactivations stay safe:
 - **S3 mode** reads the population from the merged deltas, which a failed chunk doesn't write, so deletion handling is
   skipped (`CHUNKS_FAILED`) when any chunk failed (`readFailedChunkMarkers()`,
   `src/post-processing/FailedChunkMarkers.ts`).
+
+## A run's current terms are fetched once
+
+The mapper needs the current terms to judge students' enrollment (integration-huron-person's `OrgMapper`). Until
+2026-11-30 every processor fetched them for its own chunk: hundreds of requests per run, up to ten at once. That day
+on staging the terms endpoint answered none of five such requests within the 5-minute timeout, and those five chunks
+failed ([Failed chunks don't stop a run](#failed-chunks-dont-stop-a-run)).
+
+Now each run fetches them once, before any chunk is written (`src/chunking/RunCurrentTerms.ts`):
+
+- Every chunker task, after writing the run's Flags and before the person cache and chunking, runs
+  `ensureRunCurrentTerms()`. If the run's terms are already written, it goes on. Otherwise one task wins
+  `CURRENT_TERMS_FETCH_CLAIM` and fetches them, with the run's terms endpoint (`Flags.termsEndpoint` for a simulated
+  run): up to 12 attempts (`CURRENT_TERMS_FETCH_ATTEMPTS`), each with the endpoint's configured 5-minute timeout,
+  30 seconds apart, so up to about an hour. It writes them as `CURRENT_TERMS` (statistics table; `_current_terms.json`
+  in the chunk directory in S3 mode). Every other task waits, checking every 15 seconds.
+- If every attempt fails, the task throws and the chunker marks the run failed (TERMINAL_ERROR): without the terms the
+  mapper can't judge anyone's enrollment, so the run fails once, before anything is synced. Waiting tasks see the
+  terminal error and stop.
+- The claim goes stale after 70 minutes, longer than its winner can spend fetching, so a waiting task takes the fetch
+  over only from a winner that died. A task gives up waiting after 150 minutes.
+- A chunker task deletes its queue message only when it finishes, and the queue's visibility timeout is 15 minutes, so
+  while it fetches or waits it extends its message's visibility every 5 minutes (`ChunkerQueue.keepMessageVisible()`);
+  otherwise the message would go to another task. Its task protection (4 hours) covers the wait.
+- The processors read the run's terms (`readRunTermsDataSource()`) and hand them to the mapper as
+  `HuronPersonIntegration`'s `termsDataSource`, so they never call the terms endpoint. A run without them (started
+  before this, or a local run) still fetches them per chunk.
+- `RunActivity` gives a run 90 minutes to produce its first chunk (`FIRST_CHUNK_GRACE_MS`, was 60) before calling it
+  stalled, so a run still waiting for its terms isn't taken for a stalled one.

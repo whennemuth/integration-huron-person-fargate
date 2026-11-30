@@ -26,7 +26,11 @@ export type RunActivityState = {
 export class RunActivity {
   static readonly STALL_FACTOR = 10;
   static readonly MIN_STALL_MS = 15 * 60_000;
-  static readonly FIRST_CHUNK_GRACE_MS = 60 * 60_000;
+  /**
+   * Longer than a run's first chunk can take: its chunkers wait for the run's current terms first, whose fetch can
+   * take up to an hour (src/chunking/RunCurrentTerms.ts), then build the person cache when looking people up in Huron
+   */
+  static readonly FIRST_CHUNK_GRACE_MS = 90 * 60_000;
 
   static of(report: RunReport | { syncRunId: string; status: 'UNKNOWN' } | undefined, now: number): RunActivityState {
     if (!report) {

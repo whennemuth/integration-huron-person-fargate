@@ -178,6 +178,36 @@ export interface ClaimProcessorBoostParams {
 export type ClaimSingleRequestFetchParams = ClaimProcessorBoostParams;
 
 /**
+ * Parameters for claiming a run's one fetch of its current terms (src/chunking/RunCurrentTerms.ts). Its own dedicated
+ * record (CURRENT_TERMS_FETCH_CLAIM) for the same reason as ClaimProcessorBoostParams; claimedByChunk names the
+ * chunker task that claimed it.
+ */
+export type ClaimCurrentTermsFetchParams = ClaimProcessorBoostParams;
+
+/**
+ * A run's current terms, fetched once, before any chunk is written, by the chunker task that won the fetch claim, and
+ * read by every processor of the run (src/chunking/RunCurrentTerms.ts). The terms are the terms endpoint's records
+ * (integration-huron-person's Term), kept as they came.
+ */
+export type RunCurrentTerms = {
+  terms: Record<string, any>[];
+  fetchedAt: string;
+  /** How many attempts the fetch took */
+  attempts: number;
+  /** The chunker task that fetched them (its queue message id) */
+  fetchedBy?: string;
+};
+
+/** Where a run's current terms are kept: its chunk directory (S3 mode), or its syncRunId derived from it (DynamoDB) */
+export interface CurrentTermsParams {
+  bucketName?: string;
+  chunkDirectory: string;
+  region?: string;
+}
+
+export type WriteCurrentTermsParams = CurrentTermsParams & { currentTerms: RunCurrentTerms };
+
+/**
  * Parameters for atomically adding this task's own chunkCount/totalRecords contribution to the
  * run's METADATA record. Every parallel chunker task calls this once (partial or full), replacing
  * the old single-writer S3 rescan - see StatisticsTable.addToMetadataTotals for the DynamoDB
@@ -333,6 +363,18 @@ export interface IMetadataStorage {
    * already made the run's one fetch. First writer wins, never released.
    */
   claimSingleRequestFetch(params: ClaimSingleRequestFetchParams): Promise<boolean>;
+
+  /**
+   * Attempt to claim the run's one fetch of its current terms. Returns true if this call won (fetch them), false if
+   * another task holds the claim. A claim older than the fetch can take is taken over (its winner died).
+   */
+  claimCurrentTermsFetch(params: ClaimCurrentTermsFetchParams): Promise<boolean>;
+
+  /** Write the run's current terms (DynamoDB: CURRENT_TERMS in the statistics table; S3: _current_terms.json) */
+  writeCurrentTerms(params: WriteCurrentTermsParams): Promise<void>;
+
+  /** The run's current terms, or undefined if they haven't been fetched (or the run predates them) */
+  readCurrentTerms(params: CurrentTermsParams): Promise<RunCurrentTerms | undefined>;
 
   /**
    * Atomically add this task's own chunkCount/totalRecords contribution to the run's METADATA

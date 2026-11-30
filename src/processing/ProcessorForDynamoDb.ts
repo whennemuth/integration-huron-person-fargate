@@ -83,6 +83,7 @@ import {
   writeTrackerStatistics
 } from './ProcessorCommon';
 import { sqsPostProcessorTrigger, triggerPostProcessorIfRunComplete } from './RunCompletion';
+import { readRunTermsDataSource } from '../chunking/RunCurrentTerms';
 
 const metadataUtils = new StandardMetadataUtils({});
 
@@ -202,8 +203,11 @@ export async function main(queueReader: QueueReader, personRecordProcessor?: Per
 
     // Read this run's flags (written by the chunker before chunking started)
     chunkDirectory = s3Key!.substring(0, s3Key!.lastIndexOf('/'));
-    const { flags } = await new MetadataFactoryForBootstrap()
+    const { flags, metadata } = await new MetadataFactoryForBootstrap()
       .readFlagsForBootstrap({ bucketName, chunkDirectory, region });
+
+    // The run's current terms, fetched once by its chunker: the mapper fetches them itself only for a run without them
+    const termsDataSource = await readRunTermsDataSource(metadata, { bucketName, chunkDirectory, region });
 
     const { previousStateSource, syncPopulation } = resolveCommonFlags(flags, PREVIOUS_STATE_SOURCE);
 
@@ -281,7 +285,8 @@ export async function main(queueReader: QueueReader, personRecordProcessor?: Per
       retryStrategy,
       cleanupPreviousData: false, // DynamoDB manages its own data, no cleanup needed
       ignoreRemovals: syncPopulation === SyncPopulation.PersonDelta,
-      personRecordProcessor: addonPersonProcessor
+      personRecordProcessor: addonPersonProcessor,
+      termsDataSource
     });
     
     const result = await integration.run(`Processing chunk: s3://${bucketName}/${s3Key}`, chunkId);

@@ -58,6 +58,7 @@ import { TaskProtection } from '../TaskProtection';
 import { getLocalConfig } from '../Utils';
 import { ChunkFileManager } from '../chunking/metadata';
 import { MetadataFactoryForBootstrap } from '../chunking/metadata/MetadataFactory';
+import { readRunTermsDataSource } from '../chunking/RunCurrentTerms';
 import { StandardMetadataUtils } from '../chunking/metadata/MetadataUtils';
 import { PersonCacheLookup } from '../person-cache/PersonCacheLookup';
 import {
@@ -282,6 +283,11 @@ export async function main(queueReader: QueueReader, personRecordProcessor?: Per
     // Read flags file to get per-sync configuration (previousStateSource, syncPopulation, ...)
     const flags = await metadataStorage.readFlagsFromChunkKey(bucketName, s3Key!, region);
 
+    // The run's current terms, fetched once by its chunker: the mapper fetches them itself only for a run without them
+    const termsDataSource = await readRunTermsDataSource(metadataStorage, {
+      bucketName, chunkDirectory: s3Key!.substring(0, s3Key!.lastIndexOf('/')), region
+    });
+
     const { previousStateSource, syncPopulation } = resolveCommonFlags(flags, PREVIOUS_STATE_SOURCE);
 
 
@@ -364,7 +370,8 @@ export async function main(queueReader: QueueReader, personRecordProcessor?: Per
       retryStrategy, // Inject retry strategy for handling transient API failures (429, 5xx, network errors)
       cleanupPreviousData,
       ignoreRemovals: syncPopulation === SyncPopulation.PersonDelta, // Ignore removals in delta computation since chunk processing is only a partial population and post-processor determines removals at the end of the full sync
-      personRecordProcessor: addonPersonProcessor
+      personRecordProcessor: addonPersonProcessor,
+      termsDataSource
     });
     
     /**

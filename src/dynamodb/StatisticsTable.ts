@@ -778,11 +778,51 @@ export class StatisticsTable {
    * @returns true if this call won the claim, false if another task already holds it
    */
   public async claimProcessorBoost(syncRunId: string, claimedByChunk?: string): Promise<boolean> {
+    return this.claimUnlessFresh(syncRunId, 'PROCESSOR_BOOST_CLAIM', StatisticsTable.PROCESSOR_BOOST_CLAIM_STALE_AFTER_MS, claimedByChunk);
+  }
+
+  /**
+   * How long the current terms fetch claim holds: longer than its winner can spend fetching (12 attempts of up to
+   * 5 minutes each, with pauses between them: src/chunking/RunCurrentTerms.ts), so a slow winner is never doubled,
+   * yet a winner that died doesn't leave the run waiting for good.
+   */
+  public static readonly CURRENT_TERMS_FETCH_CLAIM_STALE_AFTER_MS = 70 * 60 * 1000;
+
+  /**
+   * Attempt to claim the run's one fetch of its current terms (CURRENT_TERMS_FETCH_CLAIM; src/chunking/RunCurrentTerms.ts):
+   * exactly one chunker task fetches them for the whole run. A claim older than CURRENT_TERMS_FETCH_CLAIM_STALE_AFTER_MS
+   * is taken over, since its winner must have died.
+   * @param claimedBy Identifies the chunker task that claimed it, so its log stream can be found later
+   * @returns true if this call won the claim, false if another task holds it
+   */
+  public async claimCurrentTermsFetch(syncRunId: string, claimedBy?: string): Promise<boolean> {
+    return this.claimUnlessFresh(syncRunId, 'CURRENT_TERMS_FETCH_CLAIM', StatisticsTable.CURRENT_TERMS_FETCH_CLAIM_STALE_AFTER_MS, claimedBy);
+  }
+
+  /** Write the run's current terms (CURRENT_TERMS), fetched once for every processor */
+  public async writeCurrentTerms(syncRunId: string, currentTerms: Record<string, any>): Promise<void> {
+    await this.table.putItem({ ...currentTerms, [DYNAMODB_PARTITION_KEY]: syncRunId, [DYNAMODB_SORT_KEY]: 'CURRENT_TERMS' });
+  }
+
+  /** The run's current terms (CURRENT_TERMS), or undefined if they haven't been fetched */
+  public async readCurrentTerms(syncRunId: string): Promise<Record<string, any> | undefined> {
+    const item = await this.table.getItem({ partitionKeyValue: syncRunId, sortKeyValue: 'CURRENT_TERMS' });
+    if (!item) return undefined;
+    const { [DYNAMODB_PARTITION_KEY]: _, [DYNAMODB_SORT_KEY]: __, ...currentTerms } = item;
+    return currentTerms;
+  }
+
+  /**
+   * Claim the run's `sortKeyValue` record (OCCFlag on `claimedAt`): exactly one concurrent caller wins. If the existing
+   * claim is older than `staleAfterMs`, its winner likely crashed or was killed before releasing it, so it's cleared
+   * and claimed again rather than blocking for good. Two callers that both find it stale can both win.
+   */
+  private async claimUnlessFresh(syncRunId: string, sortKeyValue: string, staleAfterMs: number, claimedBy?: string): Promise<boolean> {
     const { tableName, region } = this;
     const claimFlag = new OCCFlag({
       tableName, region,
       partitionKeyName: DYNAMODB_PARTITION_KEY, partitionKeyValue: syncRunId,
-      sortKeyName: DYNAMODB_SORT_KEY, sortKeyValue: 'PROCESSOR_BOOST_CLAIM',
+      sortKeyName: DYNAMODB_SORT_KEY, sortKeyValue,
       attributeName: 'claimedAt'
     });
 
@@ -801,19 +841,19 @@ export class StatisticsTable {
     if (!won) {
       const existingClaimedAt = await claimFlag.getValue();
       const ageMs = existingClaimedAt ? Date.now() - new Date(existingClaimedAt).getTime() : 0;
-      if (ageMs > StatisticsTable.PROCESSOR_BOOST_CLAIM_STALE_AFTER_MS) {
-        console.warn(`⚠️  Existing processor boost claim is stale (${Math.round(ageMs / 1000)}s old) - clearing and retrying.`);
+      if (ageMs > staleAfterMs) {
+        console.warn(`⚠️  Existing ${sortKeyValue} is stale (${Math.round(ageMs / 1000)}s old) - clearing and retrying.`);
         await claimFlag.unset();
         won = await attempt(claimedAt);
       }
     }
 
-    if (won && claimedByChunk !== undefined) {
+    if (won && claimedBy !== undefined) {
       await this.table.putItem({
         [DYNAMODB_PARTITION_KEY]: syncRunId,
-        [DYNAMODB_SORT_KEY]: 'PROCESSOR_BOOST_CLAIM',
+        [DYNAMODB_SORT_KEY]: sortKeyValue,
         claimedAt,
-        claimedByChunk
+        claimedByChunk: claimedBy
       });
     }
 

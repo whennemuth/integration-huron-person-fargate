@@ -215,9 +215,9 @@ describe('RunActivity', () => {
     expect(RunActivity.of(stoppedRun({ metadata: { createdAt: '2026-11-06T17:12:48.824Z', chunkCount: 738 } }), NOW).kind).toBe('stalled');
   });
 
-  it('gives a run with no chunk finished an hour to produce one', () => {
-    expect(RunActivity.of(report('2026-11-10T11:10:00.000Z'), NOW).kind).toBe('underway');
-    expect(RunActivity.of(report('2026-11-10T10:50:00.000Z'), NOW).kind).toBe('stalled');
+  it('gives a run with no chunk finished 90 minutes to produce one (its terms can take an hour)', () => {
+    expect(RunActivity.of(report('2026-11-10T10:40:00.000Z'), NOW).kind).toBe('underway');
+    expect(RunActivity.of(report('2026-11-10T10:20:00.000Z'), NOW).kind).toBe('stalled');
   });
 });
 

@@ -64,7 +64,7 @@ Tracks integration run statistics, error events, and sync run metadata.
 
 ### Table Schema
 - **PK**: `integrationTimestamp` (ISO timestamp)
-- **SK**: `eventType` (STATISTICS-chunk-XXXX | ERROR:<statusCode>:<timestamp> | FLAGS | METADATA | TERMINAL_ERROR | CHUNK_STATUS_nnnn | PROCESSOR_BOOST_CLAIM | POST_PROCESSOR_TRIGGER_CLAIM | SINGLE_REQUEST_FETCH_CLAIM | RUN | RUN_SUMMARY)
+- **SK**: `eventType` (STATISTICS-chunk-XXXX | ERROR:<statusCode>:<timestamp> | FLAGS | METADATA | TERMINAL_ERROR | CHUNK_STATUS_nnnn | PROCESSOR_BOOST_CLAIM | POST_PROCESSOR_TRIGGER_CLAIM | SINGLE_REQUEST_FETCH_CLAIM | CURRENT_TERMS_FETCH_CLAIM | CURRENT_TERMS | RUN | RUN_SUMMARY)
 - **GSI1**: `errorType-timestamp-index` (for querying errors by status code)
 - **GSI2**: `run-list-index` (sparse, KEYS_ONLY; partition key `runList`, always `RUNS`, sort key `distinctRunId`): holds
   only the RUN marker items, so it lists every run in time order (`getRunIdsPage()`, `getAllRunIds()`). A table updated
@@ -152,6 +152,15 @@ Tracks integration run statistics, error events, and sync run metadata.
   whose source is a single request (one person by BUID): the winner fetches the person, every later fetch in the run
   returns an empty batch, so the source depletes like the real one. Used in both S3 and DynamoDB storage modes.
 - Never released or treated as stale: the person is fetched at most once per run
+
+**11. CURRENT_TERMS_FETCH_CLAIM and CURRENT_TERMS**
+- SK: "CURRENT_TERMS_FETCH_CLAIM": claimedAt, claimedByChunk (the claiming chunker task's queue message id). Written by
+  chunker tasks via `claimCurrentTermsFetch()` (`src/chunking/RunCurrentTerms.ts`): the winner fetches the run's
+  current terms. Stale after 70 minutes (`CURRENT_TERMS_FETCH_CLAIM_STALE_AFTER_MS`), when a waiting task takes over.
+  Used in both storage modes.
+- SK: "CURRENT_TERMS": terms (the terms endpoint's records), fetchedAt, attempts, fetchedBy. Written once by the
+  claim's winner (`writeCurrentTerms()`), read by every chunker task before chunking and by every processor
+  (`readCurrentTerms()`) in DynamoDB mode; S3 mode keeps the same in `_current_terms.json` in the chunk directory.
 
 ### Usage
 ```typescript

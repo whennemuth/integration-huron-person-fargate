@@ -594,6 +594,19 @@ describe.each([false, true])('run-history.js (minified: %s)', minified => {
       expect(RunFormat.SKIP_REASONS.CHUNKS_FAILED).toBe('chunks failed');
     });
 
+    it('says a run failed fetching its current terms when that is its terminal error', () => {
+      const termsFailure = new RunView({
+        syncRunId: '2026-11-06T02:00:00.000Z', status: 'FAILED',
+        terminalError: { errorMessage: "Could not fetch the run's current terms in 12 attempts (last: timeout of 300000ms exceeded)" }
+      });
+      const sourceFailure = new RunView({
+        syncRunId: '2026-11-06T02:00:00.000Z', status: 'FAILED',
+        terminalError: { errorMessage: 'Source API returned 503 Service Unavailable after 5 attempts' }
+      });
+      expect(RunDetailView.noteHtml(termsFailure, stalled)).toContain('The run failed fetching its current terms');
+      expect(RunDetailView.noteHtml(sourceFailure, stalled)).toContain('The run failed while fetching people from the source');
+    });
+
     it('names at most 20 chunks per error, and says how many more', () => {
       const many = Array.from({ length: 25 }, (_, n) => ({ chunkId: String(n).padStart(4, '0'), error: 'terms timeout' }));
       const lines = run({ chunkOutcomes: { completed: 0, failed: 25, failures: many } }).failedChunkLines;

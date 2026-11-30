@@ -10,14 +10,17 @@ dashboard's Run history reads through.
 
 - PK: `integrationTimestamp` (syncRunId), SK: `eventType`.
 - Event types: `METADATA`, `FLAGS`, `TERMINAL_ERROR`, `STATISTICS-chunk-*`, `ERROR:*`, `CHUNK_STATUS_*`,
-  `PROCESSOR_BOOST_CLAIM`, `POST_PROCESSOR_TRIGGER_CLAIM`, `SINGLE_REQUEST_FETCH_CLAIM`, `RUN`, `RUN_SUMMARY` (no
+  `PROCESSOR_BOOST_CLAIM`, `POST_PROCESSOR_TRIGGER_CLAIM`, `SINGLE_REQUEST_FETCH_CLAIM`, `CURRENT_TERMS_FETCH_CLAIM`,
+  `CURRENT_TERMS` (the run's current terms, DynamoDB mode; `_current_terms.json` in S3 mode), `RUN`, `RUN_SUMMARY` (no
   aggregate `STATISTICS` item is ever written: processors always pass a chunkId).
 - `PROCESSOR_BOOST_CLAIM` / `POST_PROCESSOR_TRIGGER_CLAIM` / `SINGLE_REQUEST_FETCH_CLAIM` are `OCCFlag`-guarded claim
   records ensuring exactly one chunker task runs the processor scaling check, exactly one processor task triggers the
   post-processor, and exactly one chunker task fetches a single-person run's person
   ([CHUNKING_END_AND_FAILURE.md](CHUNKING_END_AND_FAILURE.md#a-single-person-run-is-a-full-sync-of-one); see
   [CONCURRENCY_CONTROL.md](CONCURRENCY_CONTROL.md)); the boost and single-request fetch claims are written in S3
-  storage mode too.
+  storage mode too. `CURRENT_TERMS_FETCH_CLAIM` makes exactly one chunker task fetch the run's current terms; it goes
+  stale after 70 minutes (its winner died), and is written in S3 mode too
+  ([CHUNKING_END_AND_FAILURE.md](CHUNKING_END_AND_FAILURE.md#a-runs-current-terms-are-fetched-once)).
 - In DynamoDB mode, METADATA and FLAGS replace S3 mode's `_metadata.json` and `_flags.json` files.
 
 ## The run list (`run-list-index`)

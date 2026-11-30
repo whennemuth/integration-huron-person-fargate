@@ -1162,7 +1162,9 @@ class RunDetailView {
         } else if (run.status === 'FAILED') {
             note = {
                 tone: 'danger',
-                title: run.failureMessage ? 'The run failed while fetching people from the source' : 'The run was marked failed',
+                title: ! run.failureMessage ? 'The run was marked failed'
+                    : /current terms/i.test(run.failureMessage) ? 'The run failed fetching its current terms'
+                    : 'The run failed while fetching people from the source',
                 message: run.failureMessage || deletion.message || '',
                 at: run.failedAt
             };

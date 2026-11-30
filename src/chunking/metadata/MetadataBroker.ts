@@ -1,6 +1,6 @@
 import { Config } from 'integration-huron-person';
 import { SyncPopulation } from '../../../docker/chunkTypes';
-import { IMetadataStorage, MarkRunFailedParams, ReadMetadataParams, RecordRunFailureParams, WriteFlagsParams, WriteMetadataParams } from './IMetadataStorage';
+import { IMetadataStorage, MarkRunFailedParams, ReadMetadataParams, RecordRunFailureParams, RunCurrentTerms, WriteFlagsParams, WriteMetadataParams } from './IMetadataStorage';
 import { MetadataFactory } from './MetadataFactory';
 import type { PreviousStateSource } from '../PreviousStateSource';
 
@@ -125,6 +125,27 @@ export class MetadataBroker {
   public async claimSingleRequestFetch(claimedByChunk?: string): Promise<boolean> {
     const { bucketName, chunkDirectory, region } = this;
     return this.metadata.claimSingleRequestFetch({ bucketName, chunkDirectory, region, claimedByChunk });
+  }
+
+  /**
+   * Attempt to claim the run's one fetch of its current terms (src/chunking/RunCurrentTerms.ts).
+   * @returns true if this task should fetch them, false if another task holds the claim
+   */
+  public async claimCurrentTermsFetch(claimedBy?: string): Promise<boolean> {
+    const { bucketName, chunkDirectory, region } = this;
+    return this.metadata.claimCurrentTermsFetch({ bucketName, chunkDirectory, region, claimedByChunk: claimedBy });
+  }
+
+  /** Write the run's current terms, for every processor of the run */
+  public async writeCurrentTerms(currentTerms: RunCurrentTerms): Promise<void> {
+    const { bucketName, chunkDirectory, region } = this;
+    await this.metadata.writeCurrentTerms({ bucketName, chunkDirectory, region, currentTerms });
+  }
+
+  /** The run's current terms, or undefined if they haven't been fetched */
+  public async readCurrentTerms(): Promise<RunCurrentTerms | undefined> {
+    const { bucketName, chunkDirectory, region } = this;
+    return this.metadata.readCurrentTerms({ bucketName, chunkDirectory, region });
   }
 
   /**

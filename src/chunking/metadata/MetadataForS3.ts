@@ -9,6 +9,10 @@ import {
   ChunkMetadata,
   ClaimProcessorBoostParams,
   ClaimSingleRequestFetchParams,
+  ClaimCurrentTermsFetchParams,
+  CurrentTermsParams,
+  RunCurrentTerms,
+  WriteCurrentTermsParams,
   Flags,
   MarkRunFailedParams,
   ReadFlagsParams,
@@ -495,6 +499,54 @@ export class MetadataForS3 implements IMetadataStorage {
    * Attempt to claim the run's one fetch of a single-request source. Delegates to the shared DynamoDB
    * statistics table, like the processor-boost claim (see the statisticsTableName field's doc comment).
    */
+  /**
+   * Claim the run's one fetch of its current terms. Like the processor-boost claim, a dedicated record in the
+   * statistics table (see the statisticsTableName field's doc comment) rather than an S3 file.
+   */
+  public async claimCurrentTermsFetch(params: ClaimCurrentTermsFetchParams): Promise<boolean> {
+    const { chunkDirectory, region, claimedByChunk } = params;
+    if (!this.statisticsTableName) {
+      throw new Error('statisticsTableName is required for current terms fetch claims');
+    }
+    const syncRunId = this.metadataUtils.extractSyncRunId(chunkDirectory);
+    return StatisticsTable.fromTableName(this.statisticsTableName, region).claimCurrentTermsFetch(syncRunId, claimedByChunk);
+  }
+
+  /** Write the run's current terms to _current_terms.json in its chunk directory */
+  public async writeCurrentTerms(params: WriteCurrentTermsParams): Promise<void> {
+    const { bucketName, chunkDirectory, region, currentTerms } = params;
+    if (!bucketName) {
+      throw new Error('bucketName is required for S3 metadata operations');
+    }
+    await new S3Client({ region }).send(new PutObjectCommand({
+      Bucket: bucketName,
+      Key: this.metadataUtils.getCurrentTermsKey(chunkDirectory),
+      Body: JSON.stringify(currentTerms),
+      ContentType: 'application/json'
+    }));
+  }
+
+  /** The run's current terms from _current_terms.json in its chunk directory, or undefined if there is none */
+  public async readCurrentTerms(params: CurrentTermsParams): Promise<RunCurrentTerms | undefined> {
+    const { bucketName, chunkDirectory, region } = params;
+    if (!bucketName) {
+      throw new Error('bucketName is required for S3 metadata operations');
+    }
+    try {
+      const response = await new S3Client({ region }).send(new GetObjectCommand({
+        Bucket: bucketName,
+        Key: this.metadataUtils.getCurrentTermsKey(chunkDirectory)
+      }));
+      const body = await response.Body?.transformToString();
+      return body ? JSON.parse(body) as RunCurrentTerms : undefined;
+    } catch (error: any) {
+      if (error.name === 'NoSuchKey') {
+        return undefined;
+      }
+      throw error;
+    }
+  }
+
   public async claimSingleRequestFetch(params: ClaimSingleRequestFetchParams): Promise<boolean> {
     const { chunkDirectory, region, claimedByChunk } = params;
     if (!this.statisticsTableName) {

@@ -580,6 +580,54 @@ describe('StatisticsTable', () => {
     });
   });
 
+  describe('current terms of a run', () => {
+    it('claims the fetch on a CURRENT_TERMS_FETCH_CLAIM record, naming the claiming task', async () => {
+      dynamoMock.on(UpdateCommand).resolves({});
+      dynamoMock.on(BatchWriteCommand).resolves({});
+
+      expect(await statisticsTable.claimCurrentTermsFetch(integrationTimestamp, 'msg-1')).toBe(true);
+
+      expect(dynamoMock.commandCalls(UpdateCommand)[0].args[0].input.Key).toEqual({ integrationTimestamp, eventType: 'CURRENT_TERMS_FETCH_CLAIM' });
+      const requestItems = Object.values(dynamoMock.commandCalls(BatchWriteCommand)[0].args[0].input.RequestItems!)[0] as any[];
+      expect(requestItems[0].PutRequest.Item).toMatchObject({ eventType: 'CURRENT_TERMS_FETCH_CLAIM', claimedByChunk: 'msg-1' });
+    });
+
+    it('leaves a claim held for less than 70 minutes to its winner, which may still be retrying', async () => {
+      dynamoMock.on(UpdateCommand).rejects({ name: 'ConditionalCheckFailedException' });
+      dynamoMock.on(GetCommand).resolves({ Item: { claimedAt: new Date(Date.now() - 65 * 60 * 1000).toISOString() } });
+
+      expect(await statisticsTable.claimCurrentTermsFetch(integrationTimestamp, 'msg-2')).toBe(false);
+      expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(1);
+    });
+
+    it('takes over a claim held for longer than 70 minutes: its winner died', async () => {
+      dynamoMock.on(UpdateCommand)
+        .rejectsOnce({ name: 'ConditionalCheckFailedException' })
+        .resolvesOnce({})
+        .resolves({});
+      dynamoMock.on(GetCommand).resolves({ Item: { claimedAt: new Date(Date.now() - 71 * 60 * 1000).toISOString() } });
+      dynamoMock.on(BatchWriteCommand).resolves({});
+
+      expect(await statisticsTable.claimCurrentTermsFetch(integrationTimestamp, 'msg-2')).toBe(true);
+      expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(3);
+    });
+
+    it('writes and reads the terms under CURRENT_TERMS', async () => {
+      const currentTerms = { terms: [{ term: '2268' }], fetchedAt: '2026-11-30T06:00:30.000Z', attempts: 2, fetchedBy: 'msg-1' };
+      dynamoMock.on(BatchWriteCommand).resolves({});
+
+      await statisticsTable.writeCurrentTerms(integrationTimestamp, currentTerms);
+
+      const requestItems = Object.values(dynamoMock.commandCalls(BatchWriteCommand)[0].args[0].input.RequestItems!)[0] as any[];
+      expect(requestItems[0].PutRequest.Item).toEqual({ integrationTimestamp, eventType: 'CURRENT_TERMS', ...currentTerms });
+
+      dynamoMock.on(GetCommand).resolves({ Item: { integrationTimestamp, eventType: 'CURRENT_TERMS', ...currentTerms } });
+      expect(await statisticsTable.readCurrentTerms(integrationTimestamp)).toEqual(currentTerms);
+      dynamoMock.on(GetCommand).resolves({});
+      expect(await statisticsTable.readCurrentTerms(integrationTimestamp)).toBeUndefined();
+    });
+  });
+
   describe('releaseProcessorBoostClaim', () => {
     it('deletes the PROCESSOR_BOOST_CLAIM record', async () => {
       dynamoMock.on(BatchWriteCommand).resolves({});

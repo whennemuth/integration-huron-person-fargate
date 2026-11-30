@@ -27,7 +27,7 @@ export class PersonSync implements PersonSyncService {
     
     // Use cached data mapper if available, otherwise create and cache it
     if (!PersonSync.cachedDataMapper) {
-      PersonSync.cachedDataMapper = await getDataMapper(config, { orgMap, stateMap, countryMap });
+      PersonSync.cachedDataMapper = await getDataMapper({ config, staticMapUsage: { orgMap, stateMap, countryMap } });
     }
     const dataMapper = PersonSync.cachedDataMapper;
     

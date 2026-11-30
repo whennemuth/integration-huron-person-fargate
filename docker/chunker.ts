@@ -45,7 +45,7 @@
 
 import { Message } from '@aws-sdk/client-sqs';
 import { TestEnvironment, Timer } from 'integration-core';
-import { Config, loggableError } from 'integration-huron-person';
+import { BuCdmCurrentTermsDataSource, Config, loggableError } from 'integration-huron-person';
 import { ChunkerQueue } from '../src/chunking/ChunkerQueue';
 import { ChunkFromAPI } from '../src/chunking/fetch/ChunkFromAPI';
 import { ChunkFromS3 } from '../src/chunking/filedrop/ChunkFromS3';
@@ -56,6 +56,7 @@ import { TaskProtection } from '../src/TaskProtection';
 import { getConfig, getLocalConfig, objectExistsInS3 } from '../src/Utils';
 import { ChunkFromParams, IChunkFromSource, SyncPopulation } from './chunkTypes';
 import { PreviousStateSource } from '../src/chunking/PreviousStateSource';
+import { applyTermsEndpoint, ensureRunCurrentTerms } from '../src/chunking/RunCurrentTerms';
 
 const isEcsTask = () => process.env.IS_ECS_TASK === 'true';
 
@@ -439,6 +440,21 @@ export async function main() {
       region
     });
 
+    // The run's current terms, fetched once for every processor: the task that wins the claim fetches them (up to
+    // an hour of retries), every other task waits. Before any chunk is written, so no processor goes without them;
+    // a failure here fails the run (the catch below marks it). The message is kept hidden from other tasks meanwhile.
+    const stopVisibilityHeartbeat = chunkerQueue.keepMessageVisible(chunker.getMessage());
+    try {
+      const termsConfig = applyTermsEndpoint(await getConfig(), termsEndpoint);
+      await ensureRunCurrentTerms({
+        store: metadataBroker,
+        fetchTerms: () => new BuCdmCurrentTermsDataSource({ config: termsConfig }).fetchRaw(),
+        claimedBy: chunker.getMessage()?.MessageId ?? 'local'
+      });
+    } finally {
+      stopVisibilityHeartbeat();
+    }
+
     /**
      * Ensure population cache exists for processor lookup.
      * Cache creation is thread-safe; concurrent tasks will coordinate using marker file locks.
@@ -476,12 +492,18 @@ export async function main() {
         const metadataBroker = new MetadataBroker({
           config, bucketName: process.env.CHUNKS_BUCKET!, chunkDirectory, region: process.env.REGION
         });
-        await metadataBroker.markRunFailed({
-          bucketName: process.env.CHUNKS_BUCKET!,
-          chunkDirectory,
-          region: process.env.REGION,
-          errorMessage: error instanceof Error ? error.message : String(error)
-        });
+        // The first failure is the run's cause: a task that failed because the run was already marked failed (one
+        // waiting for its current terms, say) leaves that marker as it is rather than replace it with its own error
+        if (await metadataBroker.isTerminalErrorEncountered()) {
+          console.error('The run was already marked failed: its terminal error is left as it is');
+        } else {
+          await metadataBroker.markRunFailed({
+            bucketName: process.env.CHUNKS_BUCKET!,
+            chunkDirectory,
+            region: process.env.REGION,
+            errorMessage: error instanceof Error ? error.message : String(error)
+          });
+        }
       } catch (markError: any) {
         console.error(`Failed to persist run-failed marker: ${markError.message}`);
       }

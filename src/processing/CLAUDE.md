@@ -37,6 +37,9 @@ processor. The phases as a whole: the project [CLAUDE.md](../../CLAUDE.md).
   `PREVIOUS_STATE_SOURCE` in a local run's environment, and are otherwise refused, as are Flags carrying the
   `bulkReset` / `trustPreviousStorage` pair it replaced: no task definition sets it.) Values in the task definition
   (`STATIC_MAP_USAGE`, from the config's `preLoadedMaps`, table names, `PREVIOUS_STORAGE_TYPE`) are fixed at deploy.
+- **The run's current terms come from the run**, not the terms endpoint: `readRunTermsDataSource()` reads the terms its
+  chunker fetched (CURRENT_TERMS) and passes them to `HuronPersonIntegration` as `termsDataSource`. Only a run without
+  them (started before they were fetched per run, or a local run) leaves the mapper to fetch them.
 - **The processor has no mock awareness**: in a mock landscape the config secret points it at the target simulator.
 - **Chunk statistics count only changed people**: a chunk's `totalRecords` is its delta's size, and added / updated /
   removed count successful pushes ([docs/STATISTICS_TABLE.md](../../docs/STATISTICS_TABLE.md)).
