@@ -46,6 +46,13 @@
  * - `buid`: The person's BUID, e.g. `U0000042` (required)
  * - `nonCurrentTermRate` and the simulation settings: As for the people endpoint
  *
+ * **Query Parameters (Terms Endpoint):**
+ * - `termsUnavailableUntil` (an ISO time): every terms request before then gets a 503, as a terms endpoint that
+ *   is down would. A run carries it in its termsEndpoint's fetchPath (simulatorTermsPath()), so the chunker's fetch
+ *   of the run's current terms retries until then, or fails the run if the outage outlasts every attempt.
+ *   Stateless, unlike a "fail the first N requests" count, which the Lambda's instances couldn't share.
+ * - The simulation settings, as for the people endpoint
+ *
  * **Simulation settings (any endpoint; simulationSettings()):** each from its query parameter, else
  * the environment variable below, else its default. A value that isn't a number is ignored (the next
  * source is used); one out of range is clamped.
@@ -566,6 +573,36 @@ export enum SIMULATION_QUERY_PARAMETERS {
   NON_CURRENT_TERM_RATE = 'nonCurrentTermRate',
 }
 
+/** The terms endpoint's query parameter for a simulated outage: an ISO time before which every terms request fails */
+export const TERMS_UNAVAILABLE_UNTIL = 'termsUnavailableUntil';
+
+/**
+ * A run's terms fetchPath on the simulator: /terms, unavailable (503) until the given time when one is given, so a run
+ * can exercise the chunker's retries of its current terms fetch, or its failure
+ */
+export function simulatorTermsPath(unavailableUntil?: Date): string {
+  return unavailableUntil
+    ? `${TERMS_PATH}?${new URLSearchParams({ [TERMS_UNAVAILABLE_UNTIL]: unavailableUntil.toISOString() })}`
+    : TERMS_PATH;
+}
+
+/**
+ * Whether a terms request falls in a simulated outage (its termsUnavailableUntil is later than now): the time it ends,
+ * or undefined (no outage, or a value that isn't a time, which is ignored with a warning)
+ */
+export function termsOutageUntil(queryParams: Record<string, string | undefined> = {}, now = Date.now()): string | undefined {
+  const raw = queryParams[TERMS_UNAVAILABLE_UNTIL];
+  if (!raw) {
+    return undefined;
+  }
+  const until = Date.parse(raw);
+  if (!Number.isFinite(until)) {
+    console.warn(`Ignoring ${TERMS_UNAVAILABLE_UNTIL}=${raw}: not a time`);
+    return undefined;
+  }
+  return now < until ? new Date(until).toISOString() : undefined;
+}
+
 /** The longest simulated delay: well inside the simulator Lambda's timeout */
 export const MAX_SIMULATED_DELAY_SECONDS = 30;
 
@@ -799,6 +836,17 @@ export async function handler(event: APIGatewayProxyEventV2, context: Context): 
 
     // Simulate slow API (optional delay)
     await simulateDelay(settings.simulatedDelaySeconds, requestStartTime);
+
+    // Simulate an outage of the terms endpoint (optional, until a time the run sets)
+    const outageUntil = termsOutageUntil(event.queryStringParameters || {});
+    if (outageUntil) {
+      console.error(`Simulating a terms endpoint outage until ${outageUntil}`);
+      return {
+        statusCode: 503,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ error: `Simulated terms outage until ${outageUntil}` }),
+      };
+    }
 
     // Simulate error (optional error rate)
     if (settings.errorRate > 0 && Math.random() < settings.errorRate) {
