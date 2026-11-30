@@ -33,7 +33,7 @@ jest.mock('../src/dynamodb/StatisticsTable', () => ({
         writeMetadata: jest.fn(),
         readMetadata: jest.fn(),
         writeChunkStatus: jest.fn(),
-        getCompletedChunkCount: jest.fn(),
+        getChunkStatusCounts: jest.fn(),
         updateMetadata: jest.fn(),
       }))
     }

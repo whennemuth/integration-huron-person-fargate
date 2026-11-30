@@ -5,9 +5,11 @@ import { DeferredDeleteHandlerForDynamoDB } from '../src/post-processing/Deferre
 import { DeferredDeleteHandlerForS3 } from '../src/post-processing/DeferredDeleteHandlerForS3';
 import { SyncPopulation } from '../docker/chunkTypes';
 import { StatisticsTable } from '../src/dynamodb/StatisticsTable';
+import { readFailedChunkMarkers } from '../src/post-processing/FailedChunkMarkers';
 
 jest.mock('../src/post-processing/DeferredDeleteHandlerForDynamoDB');
 jest.mock('../src/post-processing/DeferredDeleteHandlerForS3');
+jest.mock('../src/post-processing/FailedChunkMarkers');
 jest.mock('../src/chunking/metadata', () => ({
   ...jest.requireActual('../src/chunking/metadata'),
   MetadataFactoryForBootstrap: jest.fn()
@@ -21,11 +23,11 @@ describe('Post-processor deferred deletes are never attempted for a failed run',
     primaryKeyFieldNames: ['personid'], primaryKeyFieldSet: new Set(['personid'])
   };
 
-  const mockResolve = (terminalErrorExists: boolean) => {
+  const mockResolve = (terminalErrorExists: boolean, chunkCount = 3) => {
     const terminalErrorExistsFn = jest.fn().mockResolvedValue(terminalErrorExists);
     (MetadataFactoryForBootstrap as unknown as jest.Mock).mockImplementation(() => ({
       readFlagsForBootstrap: jest.fn().mockResolvedValue({
-        metadata: { terminalErrorExists: terminalErrorExistsFn },
+        metadata: { terminalErrorExists: terminalErrorExistsFn, read: jest.fn().mockResolvedValue({ chunkCount }) },
         flags: { syncPopulation: SyncPopulation.PersonFull }
       })
     }));
@@ -35,6 +37,7 @@ describe('Post-processor deferred deletes are never attempted for a failed run',
   beforeEach(() => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    (readFailedChunkMarkers as jest.Mock).mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -115,6 +118,37 @@ describe('Post-processor deferred deletes are never attempted for a failed run',
 
     expect(DeferredDeleteHandlerForS3).toHaveBeenCalled();
   });
+
+  it('PostProcessorForS3 skips deletion handling when a chunk failed, since its people are missing from the deltas', async () => {
+    mockResolve(false);
+    (readFailedChunkMarkers as jest.Mock).mockResolvedValue([{ chunkId: '0049' }, { chunkId: '0100' }]);
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const postProcessor = new PostProcessorForS3();
+    jest.spyOn(postProcessor, 'getPostProcessorContext').mockResolvedValue(postProcessorContext as any);
+
+    const outcome = await (postProcessor as any).runDeferredDeletes({ outputKey: `${chunkDir}/merged.ndjson` });
+
+    expect(readFailedChunkMarkers).toHaveBeenCalledWith({ bucketName: 'bucket', chunkDirectory: chunkDir, region: 'us-east-2' });
+    expect(DeferredDeleteHandlerForS3).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ status: 'SKIPPED', reason: 'CHUNKS_FAILED' });
+    expect(outcome.message).toContain('0049, 0100');
+  });
+
+  it('PostProcessorForDynamoDB gives the deletion handler the number of chunk files the run wrote', async () => {
+    mockResolve(false, 738);
+    process.env.DYNAMODB_PERSON_CURRENT_STATE_TABLE_NAME = 'current-state';
+    process.env.DYNAMODB_PERSON_HISTORY_TABLE_NAME = 'history';
+    (DeferredDeleteHandlerForDynamoDB as unknown as jest.Mock).mockImplementation(() => ({
+      processDeletes: jest.fn().mockResolvedValue({ deletedCount: 0, failedCount: 0, totalProcessed: 0, message: 'none' })
+    }));
+    const postProcessor = new PostProcessorForDynamoDB();
+    jest.spyOn(postProcessor, 'getPostProcessorContext').mockResolvedValue(postProcessorContext as any);
+
+    const outcome = await (postProcessor as any).runDeferredDeletes({ chunkDir, syncRunId: postProcessorContext.syncRunId });
+
+    expect(DeferredDeleteHandlerForDynamoDB).toHaveBeenCalledWith(expect.objectContaining({ expectedChunkCount: 738 }));
+    expect(outcome).toMatchObject({ status: 'COMPLETED' });
+  });
 });
 
 describe('Post-processor run summary', () => {
@@ -146,6 +180,28 @@ describe('Post-processor run summary', () => {
       postProcessingSucceeded: true, storageMode: 'dynamodb', dryRun: true, deletion
     });
     expect(writeRunSummary).toHaveBeenCalledWith(summary);
+  });
+
+  it("adds the run's failed chunks, read by storage mode (DynamoDB: CHUNK_STATUS records)", async () => {
+    const failedChunks = [{ chunkId: '0049', error: 'terms timeout' }];
+    const buildRunSummary = jest.fn().mockResolvedValue({ status: 'CHUNKS_FAILED' });
+    const getFailedChunks = jest.fn().mockResolvedValue(failedChunks);
+    jest.spyOn(StatisticsTable, 'fromTableName').mockReturnValue({ buildRunSummary, writeRunSummary: jest.fn(), getFailedChunks } as any);
+
+    await (new PostProcessorForDynamoDB() as any).writeRunSummary(chunkDir, true);
+
+    expect(getFailedChunks).toHaveBeenCalledWith('2026-10-01T00:00:00.000Z');
+    expect(buildRunSummary).toHaveBeenCalledWith('2026-10-01T00:00:00.000Z', expect.objectContaining({ failedChunks }));
+  });
+
+  it('writes the summary without failed chunks when they cannot be read', async () => {
+    const buildRunSummary = jest.fn().mockResolvedValue({ status: 'SUCCEEDED' });
+    const getFailedChunks = jest.fn().mockRejectedValue(new Error('throttled'));
+    jest.spyOn(StatisticsTable, 'fromTableName').mockReturnValue({ buildRunSummary, writeRunSummary: jest.fn(), getFailedChunks } as any);
+
+    await (new PostProcessorForDynamoDB() as any).writeRunSummary(chunkDir, true);
+
+    expect(buildRunSummary.mock.calls[0][1].failedChunks).toBeUndefined();
   });
 
   it('never throws when the summary cannot be written', async () => {

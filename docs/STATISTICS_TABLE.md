@@ -69,9 +69,12 @@ added/updated/removed) as well as its error counts.
 
 `RUN_SUMMARY` (one per run) is written by `AbstractPostProcessor.main()`'s `finally` block, in both storage modes:
 METADATA plus the summed chunk statistics plus the deletion outcome (`DeletionOutcome`, returned by
-`runDeferredDeletes()`: COMPLETED with counts, SKIPPED with a reason, or FAILED). Status: `SUCCEEDED`, `FAILED`
-(deletes skipped because the run carries a terminal error) or `POST_PROCESSING_FAILED`. Writing it never fails
-post-processing.
+`runDeferredDeletes()`: COMPLETED with counts, SKIPPED with a reason, or FAILED), plus the failed chunks
+(`chunksFailed`, and `failedChunks`: each chunk's id, error and time, at most 100 listed, errors cut to 500
+characters; from CHUNK_STATUS records in DynamoDB mode, failed `_processing_complete` markers in S3 mode; absent when
+they couldn't be read). Status, most serious first: `POST_PROCESSING_FAILED`; `FAILED` (deletes skipped because the
+run carries a terminal error); `CHUNKS_FAILED` (some chunks failed: their people weren't synced this run, and the next
+run syncs them); `SUCCEEDED`. Writing it never fails post-processing.
 
 Runs that never reach the post-processor have no summary; `src/reporting/RunReporting.ts` reports them as
 FAILED/INCOMPLETE from METADATA, FLAGS and the terminal error (S3 files in S3 mode, located via METADATA's

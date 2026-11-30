@@ -50,7 +50,6 @@
  * ```
  */
 
-import { SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { FieldSet, humanReadableFromMilliseconds, IntegrationResult, TestEnvironment, Timer } from 'integration-core';
 import {
   BasicCache,
@@ -83,54 +82,9 @@ import {
   resolveNextChunk,
   writeTrackerStatistics
 } from './ProcessorCommon';
+import { sqsPostProcessorTrigger, triggerPostProcessorIfRunComplete } from './RunCompletion';
 
 const metadataUtils = new StandardMetadataUtils({});
-
-/**
- * Triggers the post-processor Fargate task by sending a message to SQS.
- * Used in DynamoDB mode when the last processor detects all chunks are complete.
- * 
- * @param chunkDirectory - The chunk directory path to pass to post-processor
- * @param createdAt - ISO timestamp when chunking started
- * @param postProcessorQueueUrl - URL of the post-processor SQS queue
- * @param bucketName - S3 bucket name
- * @param region - AWS region
- * @returns true if message sent successfully, false otherwise
- */
-async function triggerPostProcessor(
-  chunkDirectory: string, 
-  createdAt: string,
-  postProcessorQueueUrl: string,
-  bucketName: string,
-  region?: string
-): Promise<boolean> {
-  if (!postProcessorQueueUrl) {
-    console.error('Missing required POST_PROCESSOR_QUEUE_URL environment variable');
-    return false;
-  }
-
-  console.log('🚀 Last processor detected completion - triggering post-processor via SQS queue...');
-
-  const message = {
-    chunksBucket: bucketName,
-    chunkDirectory,
-    createdAt
-  };
-
-  try {
-    const sqsClient = new SQSClient({ region });
-    console.log('Sending message to post-processor queue:', JSON.stringify(message));
-    await sqsClient.send(new SendMessageCommand({
-      QueueUrl: postProcessorQueueUrl,
-      MessageBody: JSON.stringify(message),
-    }));
-    console.log('✅ Post-processor trigger message sent successfully');
-    return true;
-  } catch (error: any) {
-    console.error(`❌ Failed to send post-processor trigger message: ${error.message}`);
-    return false;
-  }
-}
 
 /**
  * Create config with S3 data source and DynamoDB delta storage
@@ -386,62 +340,24 @@ export async function main(queueReader: QueueReader, personRecordProcessor?: Per
           await statisticsTable.writeChunkStatus(integrationTimestamp, chunkId, chunkStatus);
           console.log(`✓ CHUNK_STATUS written: ${chunkId} = ${chunkStatus.status}`);
 
-          // Step 2: Only check for completion if this chunk succeeded
-          if (!processingError) {
-            const completedCount = await statisticsTable.getCompletedChunkCount(integrationTimestamp);
-            const metadata = await statisticsTable.readMetadata(integrationTimestamp);
-            
-            // >= rather than === : metadata isn't written until the ~80s post-chunking aggregation
-            // completes, by which point completedCount may have already reached or passed the
-            // true total, so an exact match could be missed entirely.
-            //
-            // partialOrEmptyChunkEncountered is also required: chunkCount is now a running total
-            // accumulated by every parallel chunker task (see accumulateMetadataTotals()), so it
-            // can still be growing when this check runs. Its absence means no chunker task has
-            // yet encountered a partial/empty batch, so the total is definitely not final.
-            if (metadata?.chunkCount && metadata?.partialOrEmptyChunkEncountered && completedCount >= metadata.chunkCount) {
-              const terminalError = await statisticsTable.readTerminalError(integrationTimestamp);
-              // A failed run must never reach the post-processor (and its deactivations).
-              const wonPostProcessorTriggerClaim = !terminalError && await statisticsTable.claimPostProcessorTrigger(integrationTimestamp, chunkId);
-              if (terminalError) {
-                console.error(`⛔ Processor (chunk-${chunkId}): completion condition met, but the run is marked failed (${terminalError.errorMessage || 'unknown error'}) - post-processor NOT triggered.`);
-              } else if (!wonPostProcessorTriggerClaim) {
-                // Step 3: Completion condition met by our own accounting - but several processors
-                // can independently reach this same conclusion, so only the one that wins this
-                // claim actually triggers the post-processor (exactly once).
-                console.log(`⏳ Processor (chunk-${chunkId}): completion condition met, but another processor already claimed the post-processor trigger.`);
-              } else {
-                console.log(`✅ Last processor (chunk-${chunkId}): All ${metadata.chunkCount} chunks complete, triggering post-processor`);
-
-                const triggered = await triggerPostProcessor(
-                  chunkDirectory!,
-                  metadata.createdAt || integrationTimestamp,
-                  postProcessorQueueUrl!,
-                  bucketName!,
-                  region
-                );
-
-                if (triggered) {
-                  // Step 4: Mark post-processor as triggered for audit trail
-                  await statisticsTable.updateMetadata(integrationTimestamp, {
-                    postProcessorTriggered: true,
-                    postProcessorTriggeredAt: new Date().toISOString(),
-                    postProcessorTriggeredBy: chunkId
-                  });
-                }
-              }
-            } else {
-              console.log(`⏳ Processor (chunk-${chunkId}): ${completedCount} of ${metadata?.chunkCount || '?'} chunks complete, waiting...`);
-            }
-          }
+          // Step 2: Whatever this chunk's outcome, check whether every chunk has reported and, if so, trigger the
+          // post-processor (once per run; never for a run marked failed). A failed chunk must not stall the run.
+          await triggerPostProcessorIfRunComplete({
+            table: statisticsTable,
+            syncRunId: integrationTimestamp,
+            chunkId,
+            chunkDirectory: chunkDirectory!,
+            bucketName: bucketName!,
+            send: sqsPostProcessorTrigger(postProcessorQueueUrl, region)
+          });
         } catch (completionError: any) {
-          console.error('Failed to check/trigger post-processor completion:', completionError.message);
+          console.error('Failed to check/trigger post-processor completion:', loggableError(completionError));
           // Don't fail the processor just because post-processor trigger check failed
         }
       }
-    } 
+    }
     catch (statsError: any) {
-      console.error('Failed to write statistics to DynamoDB:', statsError);
+      console.error('Failed to write statistics to DynamoDB:', loggableError(statsError));
       // Don't fail the entire process if statistics write fails
     }
     finally {

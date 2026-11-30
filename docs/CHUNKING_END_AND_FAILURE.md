@@ -123,3 +123,25 @@ Until this was fixed, `MetadataForDynamoDb.readTerminalError()` read the METADAT
 chunker fast-fail on a failed run silently never happened there. Unit tests mocked `readMetadata` to return
 `eventType: 'TERMINAL_ERROR'`, hiding it. It now uses the dedicated `StatisticsTable.writeTerminalError()` /
 `readTerminalError()`.
+
+## Failed chunks don't stop a run
+
+A chunk whose processing fails (for example, the 2026-11-30 staging run's five chunks whose current terms request
+timed out) reports FAILED, and the run is post-processed once every chunk has reported, completed or failed. Only a
+terminal error stops post-processing. The run's summary is `CHUNKS_FAILED` and lists them; their people weren't synced
+this run, their hashes weren't stored, and the next run syncs them.
+
+- **DynamoDB mode**: each processor, after writing its CHUNK_STATUS, runs `triggerPostProcessorIfRunComplete()`
+  (`src/processing/RunCompletion.ts`), whatever its chunk's outcome. Until 2026-11-30 only a successful chunk ran the
+  check, and only COMPLETED chunks counted, so a run with a failed chunk stalled for good, with no summary.
+- **S3 mode**: a failed chunk still writes its `_processing_complete` marker, which the post-processor subscriber
+  counts.
+
+Deactivations stay safe:
+- **DynamoDB mode** reads the run's population from the raw chunk files (`ChunkPopulationReader`), which a failed
+  chunk still has, so its people count as present. The reader throws if a chunk file can't be read, or if fewer chunk
+  files are found than METADATA's `chunkCount` (the people of a missing chunk would look removed): deletion handling
+  then reports FAILED and deactivates no one.
+- **S3 mode** reads the population from the merged deltas, which a failed chunk doesn't write, so deletion handling is
+  skipped (`CHUNKS_FAILED`) when any chunk failed (`readFailedChunkMarkers()`,
+  `src/post-processing/FailedChunkMarkers.ts`).

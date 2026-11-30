@@ -110,8 +110,9 @@ Tracks integration run statistics, error events, and sync run metadata.
 - SK: "CHUNK_STATUS_0009"
 - Contains: status (COMPLETED|FAILED), endTime, recordCount, error
 - Written by: Processor tasks (DynamoDB mode)
-- Read by: processors (`getCompletedChunkCount()`), to detect that every chunk is done and claim
-  POST_PROCESSOR_TRIGGER_CLAIM
+- Read by: processors (`getChunkStatusCounts()`, in `src/processing/RunCompletion.ts`), to detect that every chunk
+  has reported, completed or failed, and claim POST_PROCESSOR_TRIGGER_CLAIM; the post-processor
+  (`getFailedChunks()`), for the run summary's failed chunks
 
 **7. TERMINAL_ERROR**
 - SK: "TERMINAL_ERROR"
@@ -186,8 +187,11 @@ await statsTable.writeChunkStatus('2026-03-03T19:58:41.277Z', 'chunk-0009', {
   recordCount: 200
 });
 
-// Get completed chunk count (has every chunk been processed?)
-const completedCount = await statsTable.getCompletedChunkCount('2026-03-03T19:58:41.277Z');
+// How many chunks have reported each outcome (has every chunk reported?)
+const { completed, failed } = await statsTable.getChunkStatusCounts('2026-03-03T19:58:41.277Z');
+
+// The failed chunks, for the run summary
+const failedChunks = await statsTable.getFailedChunks('2026-03-03T19:58:41.277Z');
 
 // Claim the processor boost (chunker tasks) - true only for the single winner
 if (await statsTable.claimProcessorBoost('2026-03-03T19:58:41.277Z', '1000')) {

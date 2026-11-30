@@ -19,7 +19,8 @@ import { AbstractPostProcessor, PostProcessorContext, MergeResult, TaskParameter
 import { extractChunkDirectory } from '../chunking/filedrop/ChunkPathUtils';
 import { SyncPopulation } from '../../docker/chunkTypes';
 import { MetadataFactoryForBootstrap } from '../chunking/metadata';
-import { DeletionOutcome } from '../dynamodb/StatisticsTable';
+import { DeletionOutcome, FailedChunk } from '../dynamodb/StatisticsTable';
+import { readFailedChunkMarkers } from './FailedChunkMarkers';
 import { DeferredDeleteHandlerForS3, DeferredDeleteHandlerForS3Params } from './DeferredDeleteHandlerForS3';
 
 export type TaskParametersForS3 = TaskParameters & {
@@ -273,6 +274,16 @@ export class PostProcessorForS3 extends AbstractPostProcessor {
     };
   }
 
+  /** The run's failed chunks, from their failed _processing_complete markers */
+  protected async readFailedChunks(params: { chunkDirectory: string; bucketName?: string; region?: string }): Promise<FailedChunk[]> {
+    const { chunkDirectory, region } = params;
+    const bucketName = params.bucketName ?? process.env.CHUNKS_BUCKET;
+    if (!bucketName) {
+      throw new Error('No chunks bucket to read the failed chunk markers from');
+    }
+    return readFailedChunkMarkers({ bucketName, chunkDirectory, region });
+  }
+
   protected async runDeferredDeletes(result: MergeResultForS3): Promise<DeletionOutcome> {
     if(!result.outputKey) {
       console.warn(`  No output key found in merge result. Skipping deferred deletes.`);
@@ -304,6 +315,16 @@ export class PostProcessorForS3 extends AbstractPostProcessor {
       // (ie: src\delta-strategy\IgnoreRemovalsDeltaStrategy.ts). So this is really just an 
       // additional safeguard to avoid accidentally running deletion logic for an incompatible sync type.
       return { status: 'SKIPPED', reason: 'PERSON_DELTA', message: 'Deletion handling does not apply to PersonDelta syncs' };
+    }
+
+    // The current population is the merged output of the chunks' deltas, and a failed chunk writes none: its people
+    // would look removed from the source and be deactivated. (DynamoDB mode reads the raw chunk files instead.)
+    const failedChunks = await readFailedChunkMarkers({ bucketName, chunkDirectory: chunkDir, region });
+    if (failedChunks.length > 0) {
+      const message = `${failedChunks.length} chunk(s) failed (${failedChunks.map(({ chunkId }) => chunkId).join(', ')}), ` +
+        `so the current population is incomplete`;
+      console.warn(`  ⚠️  ${message} - deletion handling skipped.`);
+      return { status: 'SKIPPED', reason: 'CHUNKS_FAILED', message };
     }
 
     console.log(`\nStep 3.5: Processing deletions`);

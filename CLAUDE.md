@@ -54,6 +54,9 @@ All chunking modules use `TestEnvironment` from `integration-core`; harness pref
 - **Failed runs never reach deactivations**: a run with a TERMINAL_ERROR record (statistics table, or
   `_terminal_error.json` in S3 mode) blocks the post-processor trigger and skips deletion handling in both modes. Read
   and write it only with `StatisticsTable.writeTerminalError()`/`readTerminalError()`.
+- **Failed chunks don't stop a run**: a run is post-processed once every chunk has reported, completed or failed, and
+  its summary is `CHUNKS_FAILED`; a failed chunk's people are never deactivated
+  ([docs/CHUNKING_END_AND_FAILURE.md](docs/CHUNKING_END_AND_FAILURE.md#failed-chunks-dont-stop-a-run)).
 
 **How chunker tasks chain** (details and the 2026-11-12 duplicate chunk: [docs/CHUNKING_END_AND_FAILURE.md](docs/CHUNKING_END_AND_FAILURE.md#chaining-and-the-end-of-run-checks)):
 - A task with a non-zero `iterationLimit` sends the next message as soon as it starts, unless the run has reached its
