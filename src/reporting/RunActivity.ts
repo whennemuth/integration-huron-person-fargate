@@ -2,10 +2,13 @@ import type { RunReport } from './RunReporting';
 
 /** The newest run's state, as far as starting another is concerned */
 export type RunActivityState = {
-  /** none (no runs yet), finished (summarized), failed, underway, stalled (no chunk finished for too long) */
-  kind: 'none' | 'finished' | 'failed' | 'underway' | 'stalled';
+  /**
+   * none (no runs yet), finished (summarized), failed, underway, stalled (no chunk finished for too long), stopped
+   * (stalled, every chunk has reported, and no processor triggered its post-processor: it won't finish)
+   */
+  kind: 'none' | 'finished' | 'failed' | 'underway' | 'stalled' | 'stopped';
   syncRunId?: string;
-  /** For underway or stalled: when its last chunk finished, if any has */
+  /** For underway, stalled or stopped: when its last chunk finished, if any has */
   lastChunkAt?: string;
 };
 
@@ -15,6 +18,10 @@ export type RunActivityState = {
  * more than STALL_FACTOR times the run's average gap between chunks, and at least MIN_STALL_MS. A run with no
  * chunk finished yet is underway for FIRST_CHUNK_GRACE_MS after it started (the chunker's first fetches), then
  * stalled. Keep the constants in step with run-history.js.
+ *
+ * A stalled run whose every chunk has reported (DynamoDB mode's CHUNK_STATUS records, completed or failed) and whose
+ * post-processor no processor claimed is stopped: nothing is left to finish it. Before failed chunks counted as
+ * reported, a run with one ended this way (RunView.diagnosis() in run-history.js says the same).
  */
 export class RunActivity {
   static readonly STALL_FACTOR = 10;
@@ -47,6 +54,23 @@ export class RunActivity {
     }
     const averageGap = Number.isFinite(started) && last > started ? (last - started) / chunks : 0;
     const stalled = now - last > Math.max(RunActivity.MIN_STALL_MS, RunActivity.STALL_FACTOR * averageGap);
-    return { kind: stalled ? 'stalled' : 'underway', syncRunId, lastChunkAt };
+    if (!stalled) {
+      return { kind: 'underway', syncRunId, lastChunkAt };
+    }
+    return { kind: RunActivity.neverPostProcessed(full) ? 'stopped' : 'stalled', syncRunId, lastChunkAt };
+  }
+
+  /**
+   * Whether every chunk of a run without a summary has reported (completed or failed) once the chunker found the end
+   * of the records, and yet no processor claimed its post-processor trigger. Only from DynamoDB mode's chunk
+   * outcomes: false when the report has none.
+   */
+  static neverPostProcessed(report: RunReport): boolean {
+    const { chunkOutcomes, postProcessorTrigger, metadata } = report;
+    const chunkCount = Number(metadata?.chunkCount);
+    if (!chunkOutcomes || postProcessorTrigger || metadata?.partialOrEmptyChunkEncountered !== true || !(chunkCount > 0)) {
+      return false;
+    }
+    return chunkOutcomes.completed + chunkOutcomes.failed >= chunkCount;
   }
 }

@@ -42,6 +42,17 @@ const runsEndingWith = (newest?: RunReport) => ({
 const finishedRun = report('2026-11-09T02:00:00.000Z', { summary: true });
 const stalledRun = report('2026-11-06T17:12:48.824Z', { chunks: 734, lastChunkAt: '2026-11-07T04:59:44.820Z' });
 
+/**
+ * Staging's 2026-11-30 run as RunReporting reports it (DynamoDB mode): every one of its 738 chunks reported, 5 failed,
+ * and no processor claimed its post-processor trigger, so it never finished
+ */
+const stoppedRun = (overrides: Partial<RunReport> = {}): RunReport => ({
+  ...report('2026-11-06T17:12:48.824Z', { chunks: 738, lastChunkAt: '2026-11-07T04:59:44.820Z' }),
+  metadata: { createdAt: '2026-11-06T17:12:48.824Z', chunkCount: 738, partialOrEmptyChunkEncountered: true },
+  chunkOutcomes: { completed: 733, failed: 5, failures: [] },
+  ...overrides
+});
+
 describe('BulkSyncRequest', () => {
   it('takes omitted options from the scheduled run, 10 chunks per task, and one message', () => {
     const request = BulkSyncRequest.parse({ runType: 'full' });
@@ -188,6 +199,20 @@ describe('RunActivity', () => {
     expect(RunActivity.of(slow('2026-11-10T11:44:00.000Z'), NOW + 3 * 60 * MIN).kind).toBe('stalled');
     // Preview's Nov 6 run: 734 chunks, the last 3 days before
     expect(RunActivity.of(stalledRun, NOW).kind).toBe('stalled');
+  });
+
+  it('is stopped once stalled when every chunk has reported and no processor claimed the post-processor', () => {
+    expect(RunActivity.of(stoppedRun(), NOW)).toEqual({ kind: 'stopped', syncRunId: '2026-11-06T17:12:48.824Z', lastChunkAt: '2026-11-07T04:59:44.820Z' });
+    // Not before it has stalled: the last processor may be about to claim it
+    expect(RunActivity.of(stoppedRun(), Date.parse('2026-11-07T05:00:00.000Z')).kind).toBe('underway');
+  });
+
+  it('is stalled, not stopped, when chunks are unreported, the trigger was claimed, or outcomes are unknown', () => {
+    expect(RunActivity.of(stoppedRun({ chunkOutcomes: { completed: 700, failed: 5, failures: [] } }), NOW).kind).toBe('stalled');
+    expect(RunActivity.of(stoppedRun({ postProcessorTrigger: { claimedAt: '2026-11-07T05:00:00.000Z', claimedByChunk: '0737' } }), NOW).kind)
+      .toBe('stalled');
+    expect(RunActivity.of(stoppedRun({ chunkOutcomes: undefined }), NOW).kind).toBe('stalled');
+    expect(RunActivity.of(stoppedRun({ metadata: { createdAt: '2026-11-06T17:12:48.824Z', chunkCount: 738 } }), NOW).kind).toBe('stalled');
   });
 
   it('gives a run with no chunk finished an hour to produce one', () => {
@@ -394,6 +419,10 @@ describe('BulkSync', () => {
       await expect(failure).rejects.toMatchObject({ code, status });
     }
     expect(functions.invokeAsync).not.toHaveBeenCalled();
+  });
+
+  it('starts after a stopped run without being told it has stopped', async () => {
+    await expect(service({ newest: stoppedRun() }).bulkSync.start({ runType: 'full' })).resolves.toMatchObject({ status: 'started' });
   });
 
   it('starts after a stalled run when told it has stopped, and after a failed one', async () => {

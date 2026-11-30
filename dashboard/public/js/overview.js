@@ -249,7 +249,7 @@ class OverviewPage {
                 </div>
                 <a class="btn btn-sm btn-outline-secondary" href="${href}">View run</a>
             </div>
-            ${RunDetailView.noteHtml(run)}
+            ${RunDetailView.noteHtml(run, now)}
             <div class="latest-run-figures">${RunDetailView.tilesHtml(run, now)}</div>
         `;
     }

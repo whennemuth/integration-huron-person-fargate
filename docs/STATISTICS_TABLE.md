@@ -86,5 +86,8 @@ can't disagree), plus the latest chunk's end time.
 
 `src/reporting/RunReporting.ts` is the read side (no transport): `listRuns`, `listRunPage`, `getRunReport`,
 `getRunChunkStatistics`, paged `getRunErrors` and `getRunChanges` (person-history changes, DynamoDB mode only; S3 mode
-keeps no per-person change record per run). Page cursors are base64url `LastEvaluatedKey`s, rejected unless their key
+keeps no per-person change record per run). A run without a summary, in DynamoDB mode, also gets its chunk outcomes
+(`chunkOutcomes`, from its CHUNK_STATUS records) and its post-processor trigger (`postProcessorTrigger`, from
+POST_PROCESSOR_TRIGGER_CLAIM and METADATA's `postProcessorTriggeredAt`), which tell a run that won't finish
+(`RunActivity`'s `stopped`) from one that may. Page cursors are base64url `LastEvaluatedKey`s, rejected unless their key
 attributes match the requested run (and change type).

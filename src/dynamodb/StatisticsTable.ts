@@ -522,6 +522,20 @@ export class StatisticsTable {
    * 
    * @returns the marker fields if the run was marked failed, undefined otherwise
    */
+  /**
+   * The run's POST_PROCESSOR_TRIGGER_CLAIM, if a processor has claimed the trigger: when, and by which chunk (absent
+   * if the winner died between winning and recording it)
+   */
+  public async readPostProcessorTriggerClaim(syncRunId: string): Promise<{ claimedAt?: string; claimedByChunk?: string } | undefined> {
+    const item = await this.table.getItem({ partitionKeyValue: syncRunId, sortKeyValue: 'POST_PROCESSOR_TRIGGER_CLAIM' });
+    if (!item) return undefined;
+    const { claimedAt, claimedByChunk } = item;
+    return {
+      ...(claimedAt ? { claimedAt: String(claimedAt) } : {}),
+      ...(claimedByChunk !== undefined ? { claimedByChunk: String(claimedByChunk) } : {})
+    };
+  }
+
   public async readTerminalError(syncRunId: string): Promise<Record<string, any> | undefined> {
     const item = await this.table.getItem({ 
       partitionKeyValue: syncRunId, sortKeyValue: 'TERMINAL_ERROR' 
@@ -736,9 +750,12 @@ export class StatisticsTable {
     };
   }
 
-  /** The run's failed chunks, from their CHUNK_STATUS records, sorted by chunk */
-  public async getFailedChunks(syncRunId: string): Promise<FailedChunk[]> {
-    const statuses = await this.getAllChunkStatuses(syncRunId);
+  /**
+   * The run's failed chunks, from their CHUNK_STATUS records, sorted by chunk
+   * @param statuses The run's CHUNK_STATUS records, if already read (getAllChunkStatuses()), to save the query
+   */
+  public async getFailedChunks(syncRunId: string, statuses?: any[]): Promise<FailedChunk[]> {
+    statuses = statuses ?? await this.getAllChunkStatuses(syncRunId);
     return statuses
       .filter(item => item.status === 'FAILED')
       .map(item => ({

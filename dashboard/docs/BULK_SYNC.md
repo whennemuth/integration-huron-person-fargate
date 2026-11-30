@@ -145,7 +145,8 @@ itself, and its page's routes: [API.md](API.md#the-bulk-sync-schedule).
   entered; choosing Test shows the BUID box and what a test is, checking Custom settings shows those fields, and
   "Chunks per task" shows its dropdown. A start the server would refuse now (`state.blocked`, not configured included)
   is said above Review run, which is disabled then; a stalled newest run instead offers the "Start despite the stalled
-  run" checkbox (`overrideStalled`). Warnings (a mock landscape's real source) show first. `requestError()` catches an
+  run" checkbox (`overrideStalled`). A stopped one (`RunActivity`'s `stopped`: every chunk reported and no processor
+  claimed its post-processor, so it won't finish) needs no override. Warnings (a mock landscape's real source) show first. `requestError()` catches an
   invalid request before it is sent, `summaryLines()` spells out what will run, and `confirmationHtml(plan)` shows the
   review: the summary, then a table of the event the chunker subscriber will receive.
 - **`BulkSyncPage`** loads the state each time the page is shown and on Refresh. Review run locks the fields and asks

@@ -492,6 +492,115 @@ describe.each([false, true])('run-history.js (minified: %s)', minified => {
     });
   });
 
+  describe("runs that won't finish, and failed chunks", () => {
+    const MIN = 60_000;
+    const lastChunkAt = Date.parse('2026-11-06T02:21:00.000Z');
+    // 15 chunks in 21 minutes: stalled once 15 minutes pass without one (the floor)
+    const stalled = lastChunkAt + 3 * 60 * MIN;
+    const failures = [
+      { chunkId: '0004', error: 'terms timeout' },
+      { chunkId: '0009', error: 'terms timeout' },
+      { chunkId: '0012', error: 'S3 read failed' }
+    ];
+    /** Every chunk of 15 reported, 3 failed, and (unless overridden) no processor claimed the trigger: 2026-11-30's run */
+    const run = (overrides: Record<string, any> = {}) => new RunView({
+      ...incomplete,
+      metadata: { ...incomplete.metadata, partialOrEmptyChunkEncountered: true },
+      progress: { ...incomplete.progress, chunksReported: 15 },
+      chunkOutcomes: { completed: 12, failed: 3, failures },
+      ...overrides
+    });
+
+    it('calls a run stopped once stalled when every chunk reported and post-processing never started, and says so plainly', () => {
+      const stopped = run();
+      expect(stopped.diagnosis(stalled)).toEqual({ kind: 'never-post-processed', chunks: 15, reported: 15 });
+      expect(stopped.phase(stalled)).toEqual({ label: 'Stopped', tone: 'danger' });
+      expect(stopped.statusBadgeHtml(stalled)).toContain('status-badge-danger');
+      expect(stopped.statusBadgeHtml(stalled)).toContain('>Stopped<');
+      expect(stopped.progressText(stalled)).toBe('15 of 15 chunks processed · Stopped: post-processing never started (last chunk 3 h ago)');
+
+      const note = RunDetailView.noteHtml(stopped, stalled);
+      expect(note).toContain('run-note-danger');
+      expect(note).toContain('This run stopped before post-processing');
+      expect(note).toContain("3 of 15 chunks failed, and post-processing (deactivations and the run summary) never started. It won&#39;t start now.");
+      expect(note).toContain('summed from the 12 chunks that finished');
+      expect(note).toContain('terms timeout (chunks 0004, 0009)');
+      expect(note).toContain('S3 read failed (chunk 0012)');
+      // Its Deactivated tile doesn't promise deletions from a post-processing that won't come (the clock is long past)
+      expect(stopped.deactivationNote).toBeUndefined();
+      expect(note).not.toContain('may still be running');
+    });
+
+    it('reads Post-processing until the run has stalled: the last processor may be about to trigger it', () => {
+      expect(run().diagnosis(lastChunkAt + 5 * MIN)).toBeUndefined();
+      expect(run().phase(lastChunkAt + 5 * MIN)).toEqual({ label: 'Post-processing', tone: 'warning' });
+    });
+
+    it('calls a run stopped when the trigger was claimed but its message has no record of being sent', () => {
+      const claimed = run({ postProcessorTrigger: { claimedAt: '2026-11-06T02:21:01.000Z', claimedByChunk: '0014' } });
+      expect(claimed.diagnosis(stalled)).toMatchObject({ kind: 'trigger-not-sent', byChunk: '0014' });
+      expect(claimed.phase(stalled)?.label).toBe('Stopped');
+      const note = RunDetailView.noteHtml(claimed, stalled);
+      expect(note).toContain('Post-processing was never started');
+      expect(note).toContain('by chunk 0014');
+    });
+
+    it('calls a run whose post-processor was started but wrote no summary stalled, pointing at its logs', () => {
+      const started = run({
+        postProcessorTrigger: { claimedAt: '2026-11-06T02:21:01.000Z', claimedByChunk: '0014', sentAt: '2026-11-06T02:21:02.000Z' }
+      });
+      expect(started.diagnosis(stalled)).toMatchObject({ kind: 'post-processing-unfinished', byChunk: '0014' });
+      expect(started.phase(stalled)).toEqual({ label: 'Stalled', tone: 'warning', percent: '100.0' });
+      const note = RunDetailView.noteHtml(started, stalled);
+      expect(note).toContain('run-note-warning');
+      expect(note).toContain('Post-processing hasn&#39;t finished');
+      expect(note).toContain('check the post-processor&#39;s logs');
+    });
+
+    it("doesn't say a run with unreported chunks won't finish: their tasks may still be working", () => {
+      const unreported = run({
+        progress: { ...incomplete.progress, chunksReported: 10 },
+        chunkOutcomes: { completed: 10, failed: 0, failures: [] }
+      });
+      expect(unreported.diagnosis(stalled)).toEqual({ kind: 'chunks-unreported', chunks: 15, reported: 10, missing: 5 });
+      expect(unreported.phase(stalled)?.label).toBe('Stalled');
+      expect(unreported.progressText(stalled)).toContain("Stalled: 5 chunks haven't reported for 3 h");
+      const note = RunDetailView.noteHtml(unreported, stalled);
+      expect(note).toContain('Some chunks haven&#39;t reported');
+      expect(note).toContain('5 of 15 chunks');
+      expect(note).toContain('may still be working');
+    });
+
+    it('keeps the general wording when the chunk outcomes are unknown (S3 mode)', () => {
+      const unknown = run({ chunkOutcomes: undefined });
+      expect(unknown.diagnosis(stalled)).toBeUndefined();
+      expect(unknown.phase(stalled)?.label).toBe('Stalled');
+      expect(RunDetailView.noteHtml(unknown, stalled)).toContain('This run has no summary yet');
+    });
+
+    it('labels a run post-processed despite failed chunks, listing them', () => {
+      const summarized = new RunView({
+        syncRunId: '2026-11-06T02:00:00.000Z', status: 'CHUNKS_FAILED',
+        summary: { results: {}, chunkCount: 738, chunksFailed: 5, failedChunks: failures, deletion: { status: 'COMPLETED', deletedCount: 2 } }
+      });
+      expect(summarized.statusBadgeHtml(stalled)).toContain('>Chunks failed<');
+      expect(summarized.statusBadgeHtml(stalled)).toContain('status-badge-warning');
+      const note = RunDetailView.noteHtml(summarized, stalled);
+      expect(note).toContain('5 of 738 chunks failed');
+      expect(note).toContain('weren&#39;t synced this run; the next run syncs them');
+      expect(note).toContain('terms timeout (chunks 0004, 0009)');
+      // 3 listed of 5 counted
+      expect(note).toContain('More failures are recorded than are shown here.');
+      expect(RunFormat.SKIP_REASONS.CHUNKS_FAILED).toBe('chunks failed');
+    });
+
+    it('names at most 20 chunks per error, and says how many more', () => {
+      const many = Array.from({ length: 25 }, (_, n) => ({ chunkId: String(n).padStart(4, '0'), error: 'terms timeout' }));
+      const lines = run({ chunkOutcomes: { completed: 0, failed: 25, failures: many } }).failedChunkLines;
+      expect(lines).toEqual([`terms timeout (chunks ${many.slice(0, 20).map(({ chunkId }) => chunkId).join(', ')} and 5 more)`]);
+    });
+  });
+
   describe('who started a run', () => {
     it('names the signed-in user, the schedule or the Runner, from the summary or else the flags', () => {
       expect(RunView.startedByLabel({ by: 'dashboard', principal: 'jdoe' })).toBe('jdoe');
@@ -687,7 +796,7 @@ describe('run-history.js against the dashboard routes and mock run history', () 
     const startedAt = pager.items.map((run: any) => run.startedAt);
     expect([...startedAt].sort().reverse()).toEqual(startedAt);
     expect(new Set(pager.items.map((run: any) => run.status))).toEqual(
-      new Set(['SUCCEEDED', 'FAILED', 'INCOMPLETE', 'POST_PROCESSING_FAILED'])
+      new Set(['SUCCEEDED', 'CHUNKS_FAILED', 'FAILED', 'INCOMPLETE', 'POST_PROCESSING_FAILED'])
     );
   });
 

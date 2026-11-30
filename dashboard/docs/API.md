@@ -109,7 +109,10 @@ This landscape's sync runs, read in-process from its tables and chunks bucket th
 - `GET /api/runs/{syncRunId}/changes?changeType&cursor&limit` - a page of person changes (`NEW` | `UPDATED` |
   `REACTIVATED` | `DELETED`; DynamoDB storage mode only). A run's report (`/summary`, and each run's with
   `include=report`) carries `reactivated`, the count of its `REACTIVATED` records, in DynamoDB mode: the summary
-  counts a reactivation among the updated.
+  counts a reactivation among the updated. A run without a summary, in DynamoDB mode, also carries `chunkOutcomes`
+  (`{ completed, failed, failures }`, from its CHUNK_STATUS records; `failures` lists at most 100) and, once a
+  processor has claimed its post-processor trigger, `postProcessorTrigger` (`{ claimedAt, claimedByChunk, sentAt? }`);
+  a summary may carry `chunksFailed` and `failedChunks`, and the status `CHUNKS_FAILED`.
 - `GET /api/capabilities` - landscape, storage mode, whether change lists are supported.
 
 `syncRunId` must be an ISO timestamp (URL-encoded or not); `limit` 1-500 (default 100). A `ReportingError` maps to

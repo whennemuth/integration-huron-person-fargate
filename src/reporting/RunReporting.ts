@@ -3,7 +3,9 @@ import { Config, loggableError } from 'integration-huron-person';
 import { MetadataForS3 } from '../chunking/metadata/MetadataForS3';
 import { Flags, TerminalError } from '../chunking/metadata/IMetadataStorage';
 import { PersonHistoryRecord, PersonHistoryTable } from '../dynamodb/PersonHistoryTable';
-import { ChunkTotals, RunIdPage, RunSummary, RunSummaryStatus, StatisticsTable, sumChunkStatistics } from '../dynamodb/StatisticsTable';
+import {
+  ChunkTotals, FailedChunk, RunIdPage, RunSummary, RunSummaryStatus, StatisticsTable, summarizeFailedChunks, sumChunkStatistics
+} from '../dynamodb/StatisticsTable';
 import { StatisticsItem } from '../ApiErrorTracking';
 
 export const DEFAULT_PAGE_LIMIT = 100;
@@ -35,6 +37,28 @@ export class ReportingError extends Error {
 export type RunProgress = ChunkTotals;
 
 /**
+ * What a run without a summary's chunks have reported (their CHUNK_STATUS records, DynamoDB mode): how many completed
+ * and failed, and the failures (at most MAX_FAILED_CHUNKS_LISTED, as a summary lists them). With METADATA's
+ * chunkCount it tells a run whose every chunk has reported from one with chunks that never did.
+ */
+export type ChunkOutcomes = {
+  completed: number;
+  failed: number;
+  failures: FailedChunk[];
+};
+
+/**
+ * Whether a run without a summary's post-processor was triggered (DynamoDB mode): the processor that claimed the
+ * trigger (POST_PROCESSOR_TRIGGER_CLAIM) and when, and when it sent the message (METADATA postProcessorTriggeredAt,
+ * absent if it never was). Absent from the report when no processor claimed it.
+ */
+export type PostProcessorTrigger = {
+  claimedAt?: string;
+  claimedByChunk?: string;
+  sentAt?: string;
+};
+
+/**
  * A run's report: the post-processor's RUN_SUMMARY when it exists, otherwise what can be read from
  * the run's METADATA, FLAGS and terminal error - FAILED if the run was marked failed, else INCOMPLETE
  * (still running, or stopped without being marked failed) - with its progress so far.
@@ -47,6 +71,10 @@ export type RunReport = {
   flags?: Partial<Flags>;
   terminalError?: TerminalError | Record<string, any>;
   progress?: RunProgress;
+  /** For a run without a summary, in DynamoDB mode (absent if they couldn't be read): its chunks' outcomes */
+  chunkOutcomes?: ChunkOutcomes;
+  /** For a run without a summary, in DynamoDB mode: its post-processor trigger, if a processor claimed it */
+  postProcessorTrigger?: PostProcessorTrigger;
   /**
    * How many people the run reactivated (returned after being marked deleted), counted from its REACTIVATED person
    * history records: the summary has no such figure, and counts them among the updated. DynamoDB mode only (no
@@ -182,8 +210,43 @@ export class RunReporting {
     }
     return {
       syncRunId, status: terminalError ? 'FAILED' : 'INCOMPLETE', metadata, flags, terminalError,
-      progress: sumChunkStatistics(chunks), ...await this.reactivatedCount(syncRunId)
+      progress: sumChunkStatistics(chunks),
+      ...await this.chunkOutcomesAndTrigger(syncRunId, metadata),
+      ...await this.reactivatedCount(syncRunId)
     };
+  }
+
+  /**
+   * An unsummarized run's chunk outcomes and post-processor trigger (RunReport.chunkOutcomes, postProcessorTrigger),
+   * which tell a run that won't finish from one that may: DynamoDB mode only (S3 mode records neither), and nothing
+   * when they can't be read, so a report without them still shows the run.
+   */
+  private chunkOutcomesAndTrigger = async (syncRunId: string, metadata?: Record<string, any>): Promise<{
+    chunkOutcomes?: ChunkOutcomes; postProcessorTrigger?: PostProcessorTrigger;
+  }> => {
+    if (!this.isDynamoDbMode) {
+      return {};
+    }
+    try {
+      const [statuses, claim] = await Promise.all([
+        this.statisticsTable.getAllChunkStatuses(syncRunId),
+        this.statisticsTable.readPostProcessorTriggerClaim(syncRunId)
+      ]);
+      const failures = await this.statisticsTable.getFailedChunks(syncRunId, statuses);
+      const chunkOutcomes: ChunkOutcomes = {
+        completed: statuses.filter(item => item.status === 'COMPLETED').length,
+        failed: failures.length,
+        failures: summarizeFailedChunks(failures).failedChunks ?? []
+      };
+      const sentAt = metadata?.postProcessorTriggered ? metadata.postProcessorTriggeredAt : undefined;
+      const postProcessorTrigger: PostProcessorTrigger | undefined = claim
+        ? { ...claim, ...(sentAt ? { sentAt: String(sentAt) } : {}) }
+        : undefined;
+      return { chunkOutcomes, ...(postProcessorTrigger ? { postProcessorTrigger } : {}) };
+    } catch (error) {
+      console.warn(`Could not read the chunk outcomes of run ${syncRunId}:`, loggableError(error));
+      return {};
+    }
   }
 
   /**
