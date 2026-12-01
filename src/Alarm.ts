@@ -17,15 +17,22 @@ export type ServiceScaleInAlarmParams = {
   region: string;
 };
 
+export type ServiceScalingAlarmParams = ServiceScaleInAlarmParams;
+
+/** Which of a service's two step-scaling alarms: the one that removes tasks, or the one that adds them */
+export type ScalingDirection = 'in' | 'out';
+
 /**
- * Locates and reads scale-in CloudWatch alarm of the specified ECS service.
+ * Locates and reads one of the specified ECS service's step-scaling CloudWatch alarms: the alarm of its scaling policy
+ * with a negative step adjustment (scale-in) or a positive one (scale-out). The pipeline's services each have one of
+ * each, on the same queue metric (scale-in at 0 visible messages, scale-out at 1 or more).
  */
-export class ServiceScaleInAlarm {
+export abstract class ServiceScalingAlarm {
   private readonly cloudWatch: CloudWatchClient;
   private readonly appAutoScaling: ApplicationAutoScalingClient;
   private resolvedAlarmName?: string;
 
-  constructor(private readonly params: ServiceScaleInAlarmParams) {
+  constructor(private readonly params: ServiceScalingAlarmParams, private readonly direction: ScalingDirection) {
     const { region } = params;
     this.cloudWatch = new CloudWatchClient({ region });
     this.appAutoScaling = new ApplicationAutoScalingClient({ region });
@@ -47,18 +54,19 @@ export class ServiceScaleInAlarm {
       })
     );
 
-    const scaleInPolicy = (response.ScalingPolicies || []).find(
-      (policy: ScalingPolicy) =>
-        (policy.StepScalingPolicyConfiguration?.StepAdjustments || []).some(
-          (adjustment) => (adjustment.ScalingAdjustment || 0) < 0
+    const { direction } = this;
+    const policy = (response.ScalingPolicies || []).find(
+      (candidate: ScalingPolicy) =>
+        (candidate.StepScalingPolicyConfiguration?.StepAdjustments || []).some(
+          (adjustment) => direction === 'in' ? (adjustment.ScalingAdjustment || 0) < 0 : (adjustment.ScalingAdjustment || 0) > 0
         )
     );
 
-    const alarmName = scaleInPolicy?.Alarms?.[0]?.AlarmName;
+    const alarmName = policy?.Alarms?.[0]?.AlarmName;
     if (!alarmName) {
       throw new Error(
-        `Unable to discover scale-in alarm for ${resourceId}. ` +
-        'No step scaling policy with a negative scaling adjustment alarm was found.'
+        `Unable to discover scale-${direction} alarm for ${resourceId}. ` +
+        `No step scaling policy with a ${direction === 'in' ? 'negative' : 'positive'} scaling adjustment alarm was found.`
       );
     }
 
@@ -69,6 +77,12 @@ export class ServiceScaleInAlarm {
   public async getAlarmState(): Promise<StateValue | undefined> {
     const alarm = await this.getMetricAlarmOrThrow();
     return alarm.StateValue;
+  }
+
+  /** The alarm's state and when it last changed (StateUpdatedTimestamp), read together */
+  public async getAlarmStateAndSince(): Promise<{ state?: StateValue; since?: Date }> {
+    const alarm = await this.getMetricAlarmOrThrow();
+    return { state: alarm.StateValue, since: alarm.StateUpdatedTimestamp };
   }
 
   public async getAlarmPeriodSeconds(): Promise<number> {
@@ -108,16 +122,38 @@ export class ServiceScaleInAlarm {
   }
 }
 
+/**
+ * The service's scale-in alarm: in ALARM while its queue is empty, when autoscaling removes tasks. Setting a desired
+ * count while it is (or is about to be) in ALARM gets the count taken straight back down (MetricsCatchupDelay).
+ */
+export class ServiceScaleInAlarm extends ServiceScalingAlarm {
+  constructor(params: ServiceScaleInAlarmParams) {
+    super(params, 'in');
+  }
+}
+
+/**
+ * The service's scale-out alarm: in ALARM while its queue has messages, when autoscaling adds a task. Autoscaling acts
+ * on it a fraction of a second after it enters ALARM, adding to the desired count it read just before, so a desired
+ * count set in that instant is overwritten (MetricsCatchupDelay waits it out).
+ */
+export class ServiceScaleOutAlarm extends ServiceScalingAlarm {
+  constructor(params: ServiceScalingAlarmParams) {
+    super(params, 'out');
+  }
+}
+
 async function main(): Promise<void> {
   const {
     TASK: task,
+    DIRECTION: direction = 'in',
     ECS_CLUSTER_NAME: clusterName,
     ECS_SERVICE_NAME: serviceName,
     REGION: region
   } = process.env;
 
   if (!task) {
-    throw new Error('TASK environment variable is required. Valid values: get-name, get-state, get-period');
+    throw new Error('TASK environment variable is required. Valid values: get-name, get-state, get-period (DIRECTION: in, the default, or out)');
   }
   if (!clusterName) {
     throw new Error('ECS_CLUSTER_NAME environment variable is required.');
@@ -129,26 +165,27 @@ async function main(): Promise<void> {
     throw new Error('REGION environment variable is required.');
   }
 
-  const alarm = new ServiceScaleInAlarm({
-    clusterName,
-    serviceName,
-    region
-  });
+  if (direction !== 'in' && direction !== 'out') {
+    throw new Error(`Unknown DIRECTION value: ${direction}. Valid values: in, out`);
+  }
+  const alarmParams = { clusterName, serviceName, region };
+  const alarm = direction === 'in' ? new ServiceScaleInAlarm(alarmParams) : new ServiceScaleOutAlarm(alarmParams);
+  const label = `Scale-${direction} alarm`;
 
   switch (task as 'get-name' | 'get-state' | 'get-period') {
     case 'get-name': {
       const alarmName = await alarm.getAlarmName();
-      console.log(`Scale-in alarm name: ${alarmName}`);
+      console.log(`${label} name: ${alarmName}`);
       break;
     }
     case 'get-state': {
-      const state = await alarm.getAlarmState();
-      console.log(`Scale-in alarm state: ${state || 'UNKNOWN'}`);
+      const { state, since } = await alarm.getAlarmStateAndSince();
+      console.log(`${label} state: ${state || 'UNKNOWN'}${since ? ` since ${since.toISOString()}` : ''}`);
       break;
     }
     case 'get-period': {
       const period = await alarm.getAlarmPeriodSeconds();
-      console.log(`Scale-in alarm period: ${period} seconds`);
+      console.log(`${label} period: ${period} seconds`);
       break;
     }
     default:
@@ -165,6 +202,8 @@ if (require.main === module) {
     'ECS_SERVICE_NAME',
     'REGION'
   ].forEach(testEnvironment.getVar);
+  // Optional: in (the default) or out
+  testEnvironment.getVarOrEmptyString('DIRECTION');
 
   main().catch((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);

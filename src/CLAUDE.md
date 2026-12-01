@@ -24,7 +24,8 @@ code both need live here (`src/Utils.ts`, the tables' `DYNAMODB_TABLE_NAME` expo
 Top-level files:
 - `Utils.ts`: `isMockLandscape()`, `ecsClusterName()`, `PROCESSOR_SERVICE_NAME`, `getStackName()`, config helpers.
 - `DesiredCount.ts` (harness `DESIRED_COUNT`): get or set an ECS service's desired count, and its maximum.
-- `Alarm.ts` (harness `ALARM`): `ServiceScaleInAlarm`, a service's scale-in alarm, its state and period.
+- `Alarm.ts` (harness `ALARM`, `DIRECTION` `in` or `out`): `ServiceScaleInAlarm` and `ServiceScaleOutAlarm`, a
+  service's two scaling alarms, their state (and since when) and period.
 - `TaskProtection.ts`: ECS task scale-in protection, so scaling in can't kill a task mid-work (exit 137).
 - `Queue.ts`: queue message types, the SQS sender and reader, and an environment-based queue simulator for local runs.
 - `ApiErrorTracking.ts` (harness `API_ERROR_TRACKING`): target API error events and throttling, persisted to the

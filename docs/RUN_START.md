@@ -109,8 +109,9 @@ population from the first person. A run from the real source doesn't notice.
   adds tasks as the work builds up. The EventBridge schedule always starts this way.
 - **Seeded** (`ApiChunkerEvent.parallelStart` N, 1-20; Bulk sync's Parallel start): after the counter reset, the
   subscriber seeds the queue with N messages (`QueueSeeder`, offsets a task's chunks apart from the counter), waits
-  for the chunker's scale-in alarm to leave `ALARM` (`MetricsCatchupDelay`, the 2026-07-02 incident fix), then sets
-  the chunker service's desired count to N (`DesiredCount`). The procedure is `src/chunking/ParallelStart.ts`, which
+  for the chunker's scale-in alarm to leave `ALARM` (`MetricsCatchupDelay`, the 2026-07-02 incident fix) and for its
+  scale-out alarm to have been in `ALARM` for 10 seconds (the 2026-12-01 fix), then sets the chunker service's
+  desired count to N (`DesiredCount`). The procedure is `src/chunking/ParallelStart.ts`, which
   the Runner's queue seeding (`RunnerForQueueSeeding`, `MESSAGES_TO_PREPOPULATE` / `DESIRED_COUNT`) shares.
 - **Refused** with a 400 result, returned rather than thrown (a throw would be retried, if retries were on, and refused
   again): before the counter reset, N outside 1-20, an event that doesn't start a run, `iterationLimit` 0 (seeded
@@ -145,6 +146,22 @@ Since then, queue seeding calls `MetricsCatchupDelay` (`src/runner/MetricsCatchu
 count: it waits for the alarm's period plus a buffer, logging a countdown, and ends early once the alarm leaves
 `ALARM`; alarm discovery is `ServiceScaleInAlarm` in `src/Alarm.ts`. The intent is to stop a stale scale-in alarm from
 immediately reversing the desired count. The seeded parallel start above shares the same procedure.
+
+### History: the 2026-12-01 overwritten processor boost
+
+On 2026-12-01 a full sync in preview boosted its processor service to 10 tasks (`ProcessorServiceBooster`, which
+waits on the same `MetricsCatchupDelay`), and autoscaling set it back to 1 in the same second. The scale-in alarm had
+left `ALARM` at 04:32:15.6, so the booster set 10 at once at 04:32:52; the scale-out alarm, on the same queue metric
+but evaluated at its own moment, had entered `ALARM` at 04:32:51.86, and autoscaling acted on it at 04:32:52.014,
+adding its +1 to the 0 it had read just before. The run then crept up one task at a time (2 at 04:44, 3 at 04:57, 4 at
+05:05). Staging's run of 2026-11-30 had boosted 21 seconds after its scale-out step, and stayed at 10.
+
+Autoscaling reads the desired count when it acts, so only a count set in that instant is lost. Since then
+`MetricsCatchupDelay`, once the scale-in alarm has left `ALARM`, also waits for the scale-out alarm
+(`ServiceScaleOutAlarm`, the policy with a positive step) to have been in `ALARM` for `scaleOutSettleSeconds`
+(10): while it is `OK` it waits for it to enter `ALARM`, at most one alarm period plus the settle time (an empty
+queue never brings it), and never past the caller's `maxWaitSeconds`. After that, autoscaling only adds to the count
+set, no further than the service's maximum. The chunker's parallel start, on the same alarm pair, gets the same wait.
 
 At the time, the synthesized alarms were: the chunker's scale-in (lower) alarm on the composite metric
 `visible + notVisible`, its scale-out (upper) alarm on visible messages only; the processor's and post-processor's

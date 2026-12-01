@@ -48,8 +48,12 @@ the `RUNNER_` group of `.env` (`RunnerTypes.setTestEnvironment()`). The other ha
   The period is the discovered alarm's, else the variable, else 60 s. It waits `period + additional delay`, or no
   longer than `maxWaitSeconds` when given (the chunker subscriber passes its Lambda's remaining time, less a margin),
   polling the alarm and ending early once it leaves `ALARM`; it warns if the alarm is still in `ALARM` at the end.
-  Alarm discovery is `ServiceScaleInAlarm` in `src/Alarm.ts` (the scale-in alarm found from the service's autoscaling
-  policies, by its negative step adjustment; `getAlarmName()`, `getAlarmState()`, `getAlarmPeriodSeconds()`).
+  Then it waits for the scale-out alarm to have been in `ALARM` for `scaleOutSettleSeconds` (10; at most one period
+  plus that, within `maxWaitSeconds`), so autoscaling's scale-out step can't overwrite the count
+  ([docs/RUN_START.md](../../docs/RUN_START.md#history-the-2026-12-01-overwritten-processor-boost)). Alarm discovery is
+  `src/Alarm.ts`: `ServiceScaleInAlarm` and `ServiceScaleOutAlarm` (found from the service's autoscaling policies, by
+  a negative or positive step adjustment; `getAlarmName()`, `getAlarmState()`, `getAlarmStateAndSince()`,
+  `getAlarmPeriodSeconds()`).
 - **`ServiceToggler.ts`** (harness `SERVICE_TOGGLER_`): turns the chunker or processor subscriber off or on by setting
   its Lambda's `DRY_RUN` (`ChunkerToggler`, `ProcessorToggler`).
 - **`LambdaFunctionEnvironmentVariable.ts`**: reads and updates a Lambda's environment, batched
@@ -120,7 +124,7 @@ is `extractEnvironment()` in `RunnerTypes.ts`.
 
 ## Known limitations
 
-1. `MetricsCatchupDelay` only observes the alarm's state; it can't guarantee what the alarm does after the delay.
+1. `MetricsCatchupDelay` only observes the alarms' states; it can't guarantee what they do after the delay.
 2. If the alarm can't be found, the delay falls back to static/default timing, which may be too long or too short for
    the alarm's real configuration.
 3. The safeguards are pre-flight checks and logging; there is no transactional lock between seeding and autoscaling
