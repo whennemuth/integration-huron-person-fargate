@@ -18,7 +18,9 @@ import type { ProcessorCapacityRecord } from '../../../src/chunking/ProcessorCap
 import {
   Capabilities, ChangeType, DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, Page, pageOfRunIds, ReportingError, RunIdPage, RunReport
 } from '../../../src/reporting/RunReporting';
-import { DeletionOutcome, RunSummary, RunSummaryStatus, sumChunkStatistics } from '../../../src/dynamodb/StatisticsTable';
+import {
+  DeletionOutcome, FailedChunk, RunSummary, RunSummaryStatus, summarizeFailedChunks, sumChunkStatistics
+} from '../../../src/dynamodb/StatisticsTable';
 import { StatisticsItem } from '../../../src/ApiErrorTracking';
 import { PersonHistoryRecord } from '../../../src/dynamodb/PersonHistoryTable';
 import { RunReportingService } from '../services/ServiceTypes';
@@ -37,8 +39,14 @@ const FULL_POPULATION = 14_500;
 const ITEMS_PER_CHUNK = 1000;
 const ERROR_STATUS_CODES = [400, 404, 429, 500] as const;
 
-/** How an offline run ended */
-type Outcome = 'SUCCEEDED' | 'FAILED' | 'POST_PROCESSING_FAILED' | 'INCOMPLETE' | 'TERMINAL_ERROR';
+/**
+ * How an offline run ended. STOPPED: every chunk reported, some failed, and post-processing never started (as
+ * failed chunks once ended a run); CHUNKS_FAILED: post-processed despite failed chunks.
+ */
+type Outcome = 'SUCCEEDED' | 'CHUNKS_FAILED' | 'FAILED' | 'POST_PROCESSING_FAILED' | 'INCOMPLETE' | 'STOPPED' | 'TERMINAL_ERROR';
+
+/** What a failed chunk records: the 2026-11-30 staging failure */
+const TERMS_TIMEOUT = 'Failed to fetch data from Boston University CDM Current Terms Data Source: AxiosError: timeout of 300000ms exceeded';
 
 /** One run, as the catalog defines it: everything else is derived from this */
 type OfflineRunSpec = {
@@ -130,7 +138,7 @@ export class OfflineRunCatalog {
     if (!spec) {
       return undefined;
     }
-    if (spec.outcome === 'INCOMPLETE' || spec.outcome === 'TERMINAL_ERROR') {
+    if (spec.outcome === 'INCOMPLETE' || spec.outcome === 'STOPPED' || spec.outcome === 'TERMINAL_ERROR') {
       // The post-processor never ran, so there's no summary: only what the chunker recorded
       const failed = spec.outcome === 'TERMINAL_ERROR';
       const chunkDirectory = `chunks/${spec.syncPopulation}/${syncRunId}`;
@@ -168,11 +176,34 @@ export class OfflineRunCatalog {
         } : {}),
         // What its processors reported before it stopped, summed as RunReporting sums it
         progress: sumChunkStatistics(this.chunkStatistics(syncRunId)),
+        ...(failed ? {} : this.chunkOutcomes(spec)),
         ...this.reactivatedCount(syncRunId)
       };
     }
     const summary = this.summary(spec);
     return { syncRunId, status: summary.status, summary, ...this.reactivatedCount(syncRunId) };
+  }
+
+  /**
+   * RunReport.chunkOutcomes, as RunReporting reads them from CHUNK_STATUS records (DynamoDB mode only): an incomplete
+   * run's reported chunks all completed; a stopped run's every chunk reported, some failed. No claimed trigger.
+   */
+  private chunkOutcomes(spec: OfflineRunSpec): Pick<RunReport, 'chunkOutcomes'> {
+    if (this.storageMode !== 'dynamodb') {
+      return {};
+    }
+    const failures = OfflineRunCatalog.failedChunks(spec);
+    const completed = this.chunkStatistics(spec.syncRunId).length - failures.length;
+    return { chunkOutcomes: { completed, failed: failures.length, failures: summarizeFailedChunks(failures).failedChunks ?? [] } };
+  }
+
+  /** The chunks that failed: two of a stopped run's, or of one post-processed despite them; none otherwise */
+  private static failedChunks(spec: OfflineRunSpec): FailedChunk[] {
+    if (spec.outcome !== 'STOPPED' && spec.outcome !== 'CHUNKS_FAILED') {
+      return [];
+    }
+    const failedAt = new Date(Date.parse(spec.syncRunId) + 22 * MINUTE).toISOString();
+    return [3, 9].map(chunk => ({ chunkId: String(chunk).padStart(4, '0'), error: TERMS_TIMEOUT, failedAt }));
   }
 
   /** RunReport.reactivated: the run's REACTIVATED history records, as RunReporting counts them (DynamoDB mode only) */
@@ -294,7 +325,7 @@ export class OfflineRunCatalog {
     // Summed as the post-processor sums a run's chunks
     const { lastChunkAt: _, ...totals } = sumChunkStatistics(this.chunkStatistics(spec.syncRunId));
     const statusFor: Record<string, RunSummaryStatus> = {
-      SUCCEEDED: 'SUCCEEDED', FAILED: 'FAILED', POST_PROCESSING_FAILED: 'POST_PROCESSING_FAILED'
+      SUCCEEDED: 'SUCCEEDED', CHUNKS_FAILED: 'CHUNKS_FAILED', FAILED: 'FAILED', POST_PROCESSING_FAILED: 'POST_PROCESSING_FAILED'
     };
     return {
       syncRunId: spec.syncRunId,
@@ -308,6 +339,7 @@ export class OfflineRunCatalog {
       chunkCount: OfflineRunCatalog.chunkCount(spec),
       totalRecords: spec.totalRecords,
       ...totals,
+      ...summarizeFailedChunks(OfflineRunCatalog.failedChunks(spec)),
       deletion: spec.deletion,
       ...(spec.startedBy ? { startedBy: spec.startedBy } : {}),
       ...(spec.processorScalingCapacity ? { processorScalingCapacity: spec.processorScalingCapacity } : {})
@@ -366,7 +398,7 @@ export class OfflineRunCatalog {
       startedBy: n < OfflineRunCatalog.STARTED_BY_RECORDED_FOR ? RunStarter.SCHEDULE : undefined
     };
     const spec: OfflineRunSpec = { ...base, ...OfflineRunCatalog.specialCase(n, base, seed) };
-    if (spec.deletion === undefined && (spec.outcome === 'SUCCEEDED' || spec.outcome === 'FAILED' || spec.outcome === 'POST_PROCESSING_FAILED')) {
+    if (spec.deletion === undefined && ['SUCCEEDED', 'CHUNKS_FAILED', 'FAILED', 'POST_PROCESSING_FAILED'].includes(spec.outcome)) {
       spec.deletion = OfflineRunCatalog.deletion(spec);
     }
     return spec;
@@ -386,6 +418,11 @@ export class OfflineRunCatalog {
           outcome: 'INCOMPLETE', syncPopulation: 'person-full', totalRecords: FULL_POPULATION, deactivated: 0,
           startedBy: RunStarter.dashboard('jdoe'), processorScalingCapacity: { maxTasks: 8, overridden: true }
         };
+      case 2: // Every chunk reported but two failed, and post-processing never started (the 2026-11-30 staging run)
+        return {
+          outcome: 'STOPPED', syncPopulation: 'person-full', totalRecords: FULL_POPULATION, deactivated: 0,
+          processorScalingCapacity: { maxTasks: 10, overridden: true }
+        };
       case 3: // A single person, synced from the dashboard in the afternoon
       case 17:
         return {
@@ -395,6 +432,8 @@ export class OfflineRunCatalog {
         };
       case 5: // Chunking failed, so the run was marked failed and never post-processed
         return { outcome: 'TERMINAL_ERROR', syncPopulation: 'person-full', totalRecords: 0 };
+      case 7: // Two chunks failed, and the run was post-processed anyway: their people weren't synced
+        return { outcome: 'CHUNKS_FAILED', durationMinutes: 52 };
       case 8: // A dry run: mapped and compared, nothing sent
         return {
           dryRun: true, errorsByStatus: {},

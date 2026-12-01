@@ -3,6 +3,7 @@ import { TestEnvironment } from 'integration-core';
 import { BasicCache, Config, ConfigManager, getLocalConfig, HuronPerson } from "integration-huron-person";
 import { AbstractPersonCache } from './AbstractPersonCache';
 import { AbstractPersonTarget, PersonTargetReal } from './PersonTargetReal';
+import { loggableError } from 'integration-huron-person';
 
 /**
  * S3-based person cache implementation.
@@ -480,7 +481,7 @@ if (require.main === module) {
       console.log(`Cache contains ${cacheSet.size} sourceIdentifiers`);
       
     } catch (error) {
-      console.error('Error managing S3 population cache:', error);
+      console.error('Error managing S3 population cache:', loggableError(error));
     }
   })();
 }

@@ -23,7 +23,7 @@ import { FieldDefinitions } from 'integration-huron-person';
 import { extractChunkDirectory } from '../chunking/filedrop/ChunkPathUtils';
 import { MetadataFactoryForBootstrap, StandardMetadataUtils } from '../chunking/metadata';
 import { SyncPopulation } from '../../docker/chunkTypes';
-import { DeletionOutcome } from '../dynamodb/StatisticsTable';
+import { DeletionOutcome, FailedChunk, StatisticsTable } from '../dynamodb/StatisticsTable';
 import { AbstractPostProcessor, PostProcessorContext, MergeResult, TaskParameters } from './AbstractPostProcessor';
 import { DeferredDeleteHandlerForDynamoDB, DeferredDeleteHandlerForDynamoDBParams } from './DeferredDeleteHandlerForDynamoDB';
 
@@ -139,6 +139,11 @@ export class PostProcessorForDynamoDB extends AbstractPostProcessor {
     return { chunkDir, syncRunId };
   }
 
+  /** The run's failed chunks, from their CHUNK_STATUS records */
+  protected async readFailedChunks(params: { syncRunId: string; statisticsTable: StatisticsTable }): Promise<FailedChunk[]> {
+    return params.statisticsTable.getFailedChunks(params.syncRunId);
+  }
+
   protected async runDeferredDeletes(result: MergeResultForDynamoDB): Promise<DeletionOutcome> {
     const postProcessorContext = await this.getPostProcessorContext() as PostProcessorContextForDynamoDB;
     const { bucketName, chunkDir, region, syncRunId, primaryKeyFieldNames } = postProcessorContext;
@@ -169,6 +174,9 @@ export class PostProcessorForDynamoDB extends AbstractPostProcessor {
 
     console.log(`\nStep 3.5: Processing deletions`);
     try {
+      // The number of chunk files the run wrote: deletions are refused if fewer can be found, since the people in
+      // a missing chunk would look removed from the source (see ChunkPopulationReader)
+      const { chunkCount } = await metadata.read({ bucketName, chunkDirectory: chunkDir, region });
       const deleteHandler = new DeferredDeleteHandlerForDynamoDB({
         bucketName,
         chunkDirectory: chunkDir,
@@ -177,6 +185,7 @@ export class PostProcessorForDynamoDB extends AbstractPostProcessor {
         syncRunId,
         primaryKeyFieldNames,
         region,
+        expectedChunkCount: chunkCount ? Number(chunkCount) : undefined,
       } as DeferredDeleteHandlerForDynamoDBParams);
 
       const deletionResult = await deleteHandler.processDeletes();

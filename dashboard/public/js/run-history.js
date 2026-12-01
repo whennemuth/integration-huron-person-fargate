@@ -28,6 +28,7 @@ class RunFormat {
     static get STATUSES() {
         return {
             SUCCEEDED: { label: 'Succeeded', tone: 'success' },
+            CHUNKS_FAILED: { label: 'Chunks failed', tone: 'warning' },
             FAILED: { label: 'Failed', tone: 'danger' },
             POST_PROCESSING_FAILED: { label: 'Post-processing failed', tone: 'danger' },
             INCOMPLETE: { label: 'Incomplete', tone: 'warning' },
@@ -49,7 +50,8 @@ class RunFormat {
             PERSON_DELTA: 'delta sync',
             DELETES_DISABLED: 'deletes disabled',
             NO_MERGE_OUTPUT: 'no merge output',
-            MISSING_TABLES: 'tables missing'
+            MISSING_TABLES: 'tables missing',
+            CHUNKS_FAILED: 'chunks failed'
         };
     }
 
@@ -270,6 +272,16 @@ class RunView {
         /* Of the updated, the people who returned after being marked deleted, counted from person history (DynamoDB mode) */
         this.reactivated = item.reactivated;
 
+        // Failed chunks: from the summary, or (DynamoDB mode) an unfinished run's chunk outcomes. A run without
+        // either (S3 mode, or summarized before they were recorded) has none known
+        const outcomes = summary ? undefined : item.chunkOutcomes;
+        this.chunksCompleted = outcomes ? outcomes.completed : undefined;
+        this.chunksFailed = summary ? summary.chunksFailed : (outcomes ? outcomes.failed : undefined);
+        this.failedChunks = (summary ? summary.failedChunks : (outcomes && outcomes.failures)) || [];
+        // Whether a processor claimed the unfinished run's post-processor trigger, and when it sent it
+        this.postProcessorTrigger = summary ? undefined : item.postProcessorTrigger;
+        this.hasChunkOutcomes = !!outcomes;
+
         this.deletion = summary ? summary.deletion : undefined;
         const deactivatedByDeletion = this.deletion && this.deletion.status === 'COMPLETED' ? (this.deletion.deletedCount || 0) : 0;
         this.deactivated = totals ? (results.removed || 0) + deactivatedByDeletion : undefined;
@@ -336,10 +348,11 @@ class RunView {
     /**
      * Why an unfinished run's Deactivated figure will grow: a full sync deactivates the people missing from the
      * source in post-processing, which hasn't run yet. None once the run is summarized, for a delta sync (no
-     * deletion step), or for a failed run (whose post-processing skips deletions).
+     * deletion step), for a failed run (whose post-processing skips deletions), or for one that won't finish (whose
+     * post-processing will never come: wontFinish()).
      */
     get deactivationNote() {
-        return this.soFar && this.status === 'INCOMPLETE' && this.population === 'person-full'
+        return this.soFar && this.status === 'INCOMPLETE' && this.population === 'person-full' && ! this.wontFinish()
             ? 'Post-processing adds deletions'
             : undefined;
     }
@@ -437,10 +450,48 @@ class RunView {
     }
 
     /**
+     * Why a stalled run hasn't finished, when its chunk outcomes (DynamoDB mode) can tell. Undefined when it isn't
+     * stalled, or they can't tell (S3 mode, or none recorded), which leaves the general wording.
+     * - never-post-processed: every chunk has reported (completed or failed) and no processor triggered the
+     *   post-processor, so it won't finish (src/reporting/RunActivity.ts calls this run stopped). Before failed chunks
+     *   counted as reported, a run with one ended this way.
+     * - trigger-not-sent: a processor claimed the trigger but never sent the message, so it won't finish either.
+     * - post-processing-unfinished: the post-processor was started but hasn't written the summary.
+     * - chunks-unreported: some chunks haven't reported. Their tasks may still be working on them (a throttled chunk
+     *   can outlast the stall rule), or may have been stopped, so this one can't say the run won't finish.
+     * @returns {{ kind: string, chunks?: number, reported?: number, missing?: number, at?: string, byChunk?: string } | undefined}
+     */
+    diagnosis(now = Date.now()) {
+        if (this.hasSummary || this.status !== 'INCOMPLETE' || ! this.hasChunkOutcomes || this.stalledFor(now) === undefined) {
+            return undefined;
+        }
+        const trigger = this.postProcessorTrigger;
+        if (trigger) {
+            return trigger.sentAt
+                ? { kind: 'post-processing-unfinished', at: trigger.sentAt, byChunk: trigger.claimedByChunk }
+                : { kind: 'trigger-not-sent', at: trigger.claimedAt, byChunk: trigger.claimedByChunk };
+        }
+        const chunks = Number(this.chunkCount);
+        if ( ! this.chunkingFinished || ! (chunks > 0)) {
+            return undefined;
+        }
+        const reported = this.chunksCompleted + this.chunksFailed;
+        return reported >= chunks
+            ? { kind: 'never-post-processed', chunks, reported }
+            : { kind: 'chunks-unreported', chunks, reported, missing: chunks - reported };
+    }
+
+    /** Whether the run won't finish: stalled, with nothing left that could finish it */
+    wontFinish(now = Date.now()) {
+        const diagnosis = this.diagnosis(now);
+        return !! diagnosis && ['never-post-processed', 'trigger-not-sent'].includes(diagnosis.kind);
+    }
+
+    /**
      * What an unfinished run is doing, shown as its status in place of "Incomplete": Fetching (the chunker hasn't
      * found the end of the source), Processing, Post-processing (every chunk processed; deactivations and the
-     * summary come next) or Stalled; with its percent done while processing, or stalled after fetching. All amber:
-     * green is kept for a finished run. Undefined for a summarized or failed run, or one without a completion (no
+     * summary come next), Stalled, or Stopped (stalled, and it won't finish: diagnosis()); with its percent done while
+     * processing, or stalled after fetching. All amber but Stopped, which is red: green is kept for a finished run. Undefined for a summarized or failed run, or one without a completion (no
      * chunk figures), which keep their status.
      * @returns {{ label: string, tone: string, percent?: string } | undefined}
      */
@@ -450,6 +501,9 @@ class RunView {
             return undefined;
         }
         const tone = 'warning';
+        if (this.wontFinish(now)) {
+            return { label: 'Stopped', tone: 'danger' };
+        }
         if (this.stalledFor(now) !== undefined) {
             return completion.text ? { label: 'Stalled', tone, percent: completion.text } : { label: 'Stalled', tone };
         }
@@ -488,6 +542,11 @@ class RunView {
         const estimate = this.estimate(now);
         const stalledFor = this.stalledFor(now);
         const waitingOnPostProcessing = completion && completion.state === 'done';
+        const diagnosis = this.diagnosis(now);
+        if (diagnosis) {
+            parts.push({ text: RunView.stalledText(diagnosis, stalledFor), kind: 'stalled' });
+            return parts;
+        }
         if (stalledFor !== undefined && waitingOnPostProcessing) {
             parts.push({ text: `Stalled: post-processing hasn't finished ${RunFormat.span(stalledFor)} after the last chunk`, kind: 'stalled' });
             return parts;
@@ -508,6 +567,47 @@ class RunView {
             parts.push({ text: 'post-processing comes next' });
         }
         return parts;
+    }
+
+    /** The progress line's stalled part for a diagnosed run (diagnosis()) */
+    static stalledText(diagnosis, stalledFor) {
+        const since = RunFormat.span(stalledFor);
+        switch (diagnosis.kind) {
+            case 'never-post-processed': return `Stopped: post-processing never started (last chunk ${since} ago)`;
+            case 'trigger-not-sent': return 'Stopped: the post-processor was never sent its message';
+            case 'chunks-unreported': return `Stalled: ${RunFormat.number(diagnosis.missing)} ${diagnosis.missing === 1 ? 'chunk hasn\'t' : 'chunks haven\'t'} reported for ${since}`;
+            default: return `Stalled: post-processing hasn't finished ${since} after the last chunk`;
+        }
+    }
+
+    /**
+     * The failed chunks as note lines, one per distinct error: "<error> (chunks 0049, 0055)". At most
+     * MAX_FAILED_GROUPS errors and MAX_FAILED_IDS chunks each are named, with how many more there are.
+     */
+    get failedChunkLines() {
+        const groups = new Map();
+        for (const { chunkId, error } of this.failedChunks) {
+            const key = error || 'No error recorded';
+            groups.set(key, [...(groups.get(key) || []), chunkId]);
+        }
+        const lines = [...groups.entries()].slice(0, RunView.MAX_FAILED_GROUPS).map(([error, ids]) => {
+            const named = ids.slice(0, RunView.MAX_FAILED_IDS).join(', ');
+            const more = ids.length > RunView.MAX_FAILED_IDS ? ` and ${ids.length - RunView.MAX_FAILED_IDS} more` : '';
+            return `${error} (${ids.length === 1 ? 'chunk' : 'chunks'} ${named}${more})`;
+        });
+        const unlisted = (Number(this.chunksFailed) || 0) - this.failedChunks.length;
+        if (groups.size > RunView.MAX_FAILED_GROUPS || unlisted > 0) {
+            lines.push('More failures are recorded than are shown here.');
+        }
+        return lines;
+    }
+
+    static get MAX_FAILED_GROUPS() {
+        return 5;
+    }
+
+    static get MAX_FAILED_IDS() {
+        return 20;
     }
 
     /** The progress line as text: "12 of 20 chunks processed · last chunk finished 5 min ago · ..." */
@@ -1045,13 +1145,26 @@ class RunDetailView {
     }
 
     /** What went wrong, or why the figures are missing: none for a run that succeeded (also the Overview page's) */
-    static noteHtml(run) {
+    static noteHtml(run, now = Date.now()) {
         const deletion = run.deletion || {};
+        const diagnosis = run.diagnosis(now);
         let note;
-        if (run.status === 'FAILED') {
+        if (diagnosis) {
+            note = RunDetailView.diagnosisNote(run, diagnosis);
+        } else if (run.status === 'CHUNKS_FAILED') {
+            const failed = Number(run.chunksFailed) || run.failedChunks.length;
+            note = {
+                tone: 'warning',
+                title: `${RunFormat.number(failed)} of ${RunFormat.number(run.chunkCount)} ${failed === 1 ? 'chunk' : 'chunks'} failed`,
+                message: `The people in ${failed === 1 ? 'it' : 'them'} weren't synced this run; the next run syncs them. Post-processing ran as usual.`,
+                details: run.failedChunkLines
+            };
+        } else if (run.status === 'FAILED') {
             note = {
                 tone: 'danger',
-                title: run.failureMessage ? 'The run failed while fetching people from the source' : 'The run was marked failed',
+                title: ! run.failureMessage ? 'The run was marked failed'
+                    : /current terms/i.test(run.failureMessage) ? 'The run failed fetching its current terms'
+                    : 'The run failed while fetching people from the source',
                 message: run.failureMessage || deletion.message || '',
                 at: run.failedAt
             };
@@ -1080,10 +1193,60 @@ class RunDetailView {
                 <div>
                     <p class="run-note-title">${Html.escape(note.title)}</p>
                     ${note.message ? `<p class="run-note-message">${Html.escape(note.message)}</p>` : ''}
+                    ${(note.details || []).map(line => `<p class="run-note-message run-note-detail">${Html.escape(line)}</p>`).join('')}
                     ${note.at ? `<p class="run-note-message">At ${Html.escape(RunFormat.dateTime(note.at, { seconds: true }))}</p>` : ''}
                 </div>
             </div>
         `;
+    }
+
+    /** The note for a run that stalled, saying why when its chunk outcomes can tell (RunView.diagnosis()) */
+    static diagnosisNote(run, diagnosis) {
+        const chunks = RunFormat.number(diagnosis.chunks);
+        const failed = Number(run.chunksFailed) || 0;
+        const byChunk = diagnosis.byChunk ? ` by chunk ${diagnosis.byChunk}` : '';
+        const at = diagnosis.at ? ` at ${RunFormat.dateTime(diagnosis.at, { seconds: true })}` : '';
+        const notSynced = failed > 0
+            ? ` People in the failed ${failed === 1 ? 'chunk' : 'chunks'} weren't synced this run; the next run syncs them.`
+            : '';
+        switch (diagnosis.kind) {
+            case 'never-post-processed':
+                return {
+                    tone: 'danger',
+                    title: 'This run stopped before post-processing',
+                    message: (failed > 0
+                        ? `${RunFormat.number(failed)} of ${chunks} chunks failed, and post-processing (deactivations and the run summary) never started. It won't start now.`
+                        : 'Every chunk was processed, but post-processing (deactivations and the run summary) never started. It won\'t start now.')
+                        + ` The figures are summed from the ${RunFormat.number(run.chunksCompleted)} chunks that finished.` + notSynced,
+                    details: run.failedChunkLines
+                };
+            case 'trigger-not-sent':
+                return {
+                    tone: 'danger',
+                    title: 'Post-processing was never started',
+                    message: `Every chunk reported, and the post-processor was claimed${byChunk}${at}, but there's no record of its `
+                        + `message being sent, so post-processing (deactivations and the run summary) won't start. Check that `
+                        + `processor's logs. The figures are summed from the chunks.` + notSynced,
+                    details: run.failedChunkLines
+                };
+            case 'post-processing-unfinished':
+                return {
+                    tone: 'warning',
+                    title: 'Post-processing hasn\'t finished',
+                    message: `Post-processing was started${at}${byChunk}, but hasn't written the run's summary. It may still be running, `
+                        + `or it may have stopped: check the post-processor's logs. The figures are summed from the chunks.` + notSynced,
+                    details: run.failedChunkLines
+                };
+            default:
+                return {
+                    tone: 'warning',
+                    title: "Some chunks haven't reported",
+                    message: `${RunFormat.number(diagnosis.missing)} of ${chunks} chunks haven't reported. Their processor tasks may still be working on `
+                        + `them, or may have been stopped: a stopped task's chunk never reports, and post-processing waits for every chunk. `
+                        + `The figures are summed from the chunks that reported.`,
+                    details: run.failedChunkLines
+                };
+        }
     }
 
     /** The count shown on a section's tab, if any */

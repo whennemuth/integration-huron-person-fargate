@@ -1,4 +1,5 @@
 import { GetFunctionConfigurationCommand, LambdaClient, UpdateFunctionConfigurationCommand } from "@aws-sdk/client-lambda";
+import { loggableError } from 'integration-huron-person';
 
 /**
  * Utility class to get and set environment variables for a specific AWS Lambda function.
@@ -25,7 +26,7 @@ export class LambdaFunctionEnvironmentVariable {
       const { Environment: { Variables = {} } = {} } = response;
       return Variables;
     } catch (error) {
-      console.error(`Failed to get environment variables from Lambda function ${lambdaFunctionName}:`, error);
+      console.error(`Failed to get environment variables from Lambda function ${lambdaFunctionName}:`, loggableError(error));
       throw error;
     }
 
@@ -42,7 +43,7 @@ export class LambdaFunctionEnvironmentVariable {
       const envVars = await this.getEnvironmentVariables();
       return envVars[name];
     } catch (error) {
-      console.error(`Failed to get environment variable ${name} from Lambda function ${this.params.lambdaFunctionName}:`, error);
+      console.error(`Failed to get environment variable ${name} from Lambda function ${this.params.lambdaFunctionName}:`, loggableError(error));
       throw error;
     }
   }
@@ -106,7 +107,7 @@ export class LambdaFunctionEnvironmentVariable {
       console.log(`Successfully set environment variables [${updatedNames}] on Lambda function ${lambdaFunctionName}`);
     } catch (error) {
       const updatedNames = Object.keys(entries).join(', ');
-      console.error(`Failed to set environment variables [${updatedNames}] on Lambda function ${lambdaFunctionName}:`, error);
+      console.error(`Failed to set environment variables [${updatedNames}] on Lambda function ${lambdaFunctionName}:`, loggableError(error));
       throw error;
     }
   }

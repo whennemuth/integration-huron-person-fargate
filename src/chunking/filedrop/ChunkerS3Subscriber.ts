@@ -1,5 +1,6 @@
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs';
 import { S3ChunkerEvent } from '../ChunkerSubscriber';
+import { loggableError } from 'integration-huron-person';
 
 const { 
   CHUNKER_QUEUE_URL,
@@ -118,7 +119,7 @@ export async function handleS3Event(event: S3ChunkerEvent, beforeStart?: () => P
     console.log('   QueueProcessingFargateService will auto-scale to process this message');
     return { statusCode: 200, body: 'Message sent to chunker queue' };
   } catch (error) {
-    console.error('❌ Failed to send message to queue:', error);
+    console.error('❌ Failed to send message to queue:', loggableError(error));
     throw error;
   }
 }

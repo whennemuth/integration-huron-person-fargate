@@ -12,6 +12,7 @@ export type DeferredDeleteHandlerForDynamoDBParams = DeferredDeleteHandlerCorePa
   personHistoryTableName: string;      // Audit trail destination for DELETED entries
   syncRunId: string;
   personIdField?: string;              // Raw field name identifying a person in chunk records
+  expectedChunkCount?: number;         // Chunk files the run wrote (METADATA chunkCount): fewer found refuses deletions
 };
 
 /**
@@ -27,8 +28,8 @@ export class DeferredDeleteHandlerForDynamoDB extends AbstractDeferredDeleteHand
   }
 
   private readCurrentPopulation = async (): Promise<FieldSet[]> => {
-    const { bucketName, chunkDirectory, region, personIdField } = this.params as DeferredDeleteHandlerForDynamoDBParams;
-    const reader = new ChunkPopulationReader({ bucketName, chunkDirectory, region, personIdField });
+    const { bucketName, chunkDirectory, region, personIdField, expectedChunkCount } = this.params as DeferredDeleteHandlerForDynamoDBParams;
+    const reader = new ChunkPopulationReader({ bucketName, chunkDirectory, region, personIdField, expectedChunkCount });
     return await reader.getCurrentPopulation();
   }
 

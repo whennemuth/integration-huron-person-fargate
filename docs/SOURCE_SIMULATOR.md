@@ -22,7 +22,11 @@ Path-based routing:
   source here.
 - **`/terms`**: mock current-terms data (6 static terms: 2 current, 2 past, 2 future) - required because
   `DataMapperOrg.isCurrentSemester()` needs terms data to filter student semesters, and running with
-  `RUNNER_CHUNKING_ONLY=false` exercises this path.
+  `RUNNER_CHUNKING_ONLY=false` exercises this path. A `termsUnavailableUntil` query parameter (an ISO time) makes
+  every terms request before then a 503, a terms endpoint outage: a run whose `termsEndpoint.fetchPath` carries it
+  (`simulatorTermsPath()`) exercises the chunker's retries of the run's current terms, or the run's failure when the
+  outage outlasts every attempt. Neither the Runner nor Bulk sync sets it: send a run-start event with it to the
+  chunker subscriber.
 - **`/health`**: unauthenticated; reports the simulator's settings (`totalPopulation`, `simulatedDelaySeconds`,
   `errorRate`). Asked with a run's settings, it reports them as that run gets them (clamped).
 
@@ -43,8 +47,9 @@ changing its own config object (it used to, with no effect: mock runs fetched te
 Instead `SourceSimulatorRunnerDecorator` returns a `termsEndpoint` with the source endpoint, which travels like
 `personRecordProcessorAddons`: chunker SQS message (`ApiChunkerEvent.termsEndpoint`) -> `TaskParameters` ->
 re-forwarded by `ChunkerQueue.sendNextChunkingMessage()` -> `docker/chunker.ts` writes it to the run's Flags
-(`Flags.termsEndpoint`) -> `ProcessorForS3`/`ProcessorForDynamoDb` apply it via `applyTermsEndpoint()`
-(`ProcessorCommon.ts`: replaces `dataSource.terms` baseUrl/fetchPath only; the apiKey stays).
+(`Flags.termsEndpoint`). The chunker task that fetches the run's current terms applies it via `applyTermsEndpoint()`
+(`src/chunking/RunCurrentTerms.ts`: replaces `dataSource.terms` baseUrl/fetchPath only; the apiKey stays), and so does a
+processor of a run without stored terms.
 
 Hybrid runs (real source -> mock target) and scheduled runs never set it, so they keep the configured (real) terms
 endpoint. The field itself is generic, not mock-specific.

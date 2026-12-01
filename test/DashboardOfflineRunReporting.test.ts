@@ -48,7 +48,16 @@ describe('OfflineRunReportingService', () => {
 
   it('covers every run status and kind of run the screens show', async () => {
     const reports = await allReports();
-    expect(new Set(reports.map(report => report.status))).toEqual(new Set(['SUCCEEDED', 'FAILED', 'INCOMPLETE', 'POST_PROCESSING_FAILED']));
+    expect(new Set(reports.map(report => report.status))).toEqual(new Set(['SUCCEEDED', 'CHUNKS_FAILED', 'FAILED', 'INCOMPLETE', 'POST_PROCESSING_FAILED']));
+    // Post-processed despite failed chunks, which its summary lists; and stopped before post-processing (every chunk
+    // reported, some failed, no trigger claimed), as failed chunks once left a run
+    expect(reports.find(report => report.status === 'CHUNKS_FAILED')?.summary).toMatchObject({
+      chunksFailed: 2, failedChunks: [{ chunkId: '0003' }, { chunkId: '0009' }]
+    });
+    const stopped = reports.find(report => report.chunkOutcomes?.failed);
+    expect(stopped?.status).toBe('INCOMPLETE');
+    expect(stopped!.chunkOutcomes!.completed + stopped!.chunkOutcomes!.failed).toBe(stopped!.metadata!.chunkCount);
+    expect(stopped).not.toHaveProperty('postProcessorTrigger');
     // Failed both with a summary (post-processed, deletes skipped) and without (a terminal error in chunking)
     expect(reports.some(report => report.status === 'FAILED' && report.summary)).toBe(true);
     expect(reports.some(report => report.status === 'FAILED' && !report.summary && report.terminalError)).toBe(true);
@@ -114,12 +123,13 @@ describe('OfflineRunReportingService', () => {
       });
       if (chunks.length > 0) {
         expect(progress!.lastChunkAt).toBe(chunks.map(chunk => chunk.endTimestamp).sort().at(-1));
-        // An unfinished run has reported only some of its chunks
-        expect(progress!.chunksReported).toBeLessThan(metadata!.chunkCount);
       }
     }
-    // An incomplete run with figures so far, and a run that failed in chunking with none
-    expect(reports.some(report => report.status === 'INCOMPLETE' && report.progress!.chunksReported > 0)).toBe(true);
+    // An incomplete run that has reported only some of its chunks, one that reported them all but stopped before
+    // post-processing, and a run that failed in chunking with none
+    const unfinished = reports.filter(report => report.status === 'INCOMPLETE' && report.progress!.chunksReported > 0);
+    expect(unfinished.some(report => report.progress!.chunksReported < report.metadata!.chunkCount)).toBe(true);
+    expect(unfinished.some(report => report.progress!.chunksReported === report.metadata!.chunkCount)).toBe(true);
     expect(reports.some(report => report.terminalError && report.progress!.chunksReported === 0)).toBe(true);
   });
 

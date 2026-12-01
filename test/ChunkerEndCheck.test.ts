@@ -12,6 +12,8 @@ let mockFinishedAnswers: boolean[] = [];
 let mockPreviousStateSource: 'storage' | 'target' | 'storage-then-target' | undefined = 'target';
 let mockBaselineExists = true;
 let mockWrittenFlags: any;
+/** isTerminalErrorEncountered()'s answers in turn (false once they run out) */
+let mockTerminalAnswers: boolean[] = [];
 
 jest.mock('../src/TaskProtection', () => ({
   TaskProtection: class {
@@ -31,7 +33,16 @@ jest.mock('../src/chunking/ChunkerQueue', () => ({
     hasAtomicCounterSupport = () => false;
     popMessageFromQueue = jest.fn().mockResolvedValue(undefined);
     deleteMessageFromQueue = jest.fn().mockResolvedValue(undefined);
+    keepMessageVisible = jest.fn().mockReturnValue(() => undefined);
   }
+}));
+
+jest.mock('../src/chunking/RunCurrentTerms', () => ({
+  applyTermsEndpoint: (config: any) => config,
+  ensureRunCurrentTerms: jest.fn().mockImplementation(async () => {
+    mockCalls.push('ensureRunCurrentTerms');
+    return { terms: [], fetchedAt: '2026-11-12T17:04:01.000Z', attempts: 1 };
+  })
 }));
 
 jest.mock('../src/chunking/filedrop/ChunkFromS3', () => ({
@@ -63,14 +74,14 @@ jest.mock('../src/chunking/fetch/ChunkFromAPI', () => ({
 
 jest.mock('../src/chunking/metadata', () => ({
   MetadataBroker: class {
-    isTerminalErrorEncountered = jest.fn().mockResolvedValue(false);
+    isTerminalErrorEncountered = jest.fn().mockImplementation(async () => mockTerminalAnswers.shift() ?? false);
     isAlreadyFinished = jest.fn().mockImplementation(async () => {
       mockCalls.push('isAlreadyFinished');
       return mockFinishedAnswers.shift() ?? false;
     });
     hasAnyTaskEncounteredPartial = jest.fn().mockResolvedValue(false);
     writeFlags = jest.fn().mockImplementation(async (params: any) => { mockCalls.push('writeFlags'); mockWrittenFlags = params; });
-    markRunFailed = jest.fn().mockResolvedValue(undefined);
+    markRunFailed = jest.fn().mockImplementation(async (params: any) => { mockCalls.push(`markRunFailed: ${params.errorMessage}`); });
   }
 }));
 
@@ -86,6 +97,7 @@ jest.mock('../src/person-cache/PersonCacheFactory', () => ({
 }));
 
 import { cancelIfAlreadyFinished, main } from '../docker/chunker';
+import { ensureRunCurrentTerms } from '../src/chunking/RunCurrentTerms';
 
 describe('chunker main(): the end-of-run check before fetching', () => {
   let originalEnv: NodeJS.ProcessEnv;
@@ -122,7 +134,7 @@ describe('chunker main(): the end-of-run check before fetching', () => {
     await main();
 
     expect(mockCalls).toEqual([
-      'isAlreadyFinished', 'sendNextChunkingMessage', 'writeFlags', 'ensureCache', 'isAlreadyFinished'
+      'isAlreadyFinished', 'sendNextChunkingMessage', 'writeFlags', 'ensureRunCurrentTerms', 'ensureCache', 'isAlreadyFinished'
     ]);
     expect(mockCalls).not.toContain('runChunking');
     expect(logged('Cancelling before fetching')).toBe(true);
@@ -135,9 +147,40 @@ describe('chunker main(): the end-of-run check before fetching', () => {
     await main();
 
     expect(mockCalls).toEqual([
-      'isAlreadyFinished', 'sendNextChunkingMessage', 'writeFlags', 'ensureCache', 'isAlreadyFinished', 'runChunking'
+      'isAlreadyFinished', 'sendNextChunkingMessage', 'writeFlags', 'ensureRunCurrentTerms', 'ensureCache', 'isAlreadyFinished', 'runChunking'
     ]);
     expect(exitSpy).toHaveBeenCalledWith(0);
+  });
+
+  it("fails the run, writing no chunk, when the run's current terms can't be fetched", async () => {
+    mockFinishedAnswers = [false, false];
+    (ensureRunCurrentTerms as jest.Mock).mockImplementationOnce(async () => {
+      mockCalls.push('ensureRunCurrentTerms');
+      throw new Error("Could not fetch the run's current terms in 12 attempts (last: timeout of 300000ms exceeded)");
+    });
+
+    await main();
+
+    expect(mockCalls).toEqual([
+      'isAlreadyFinished', 'sendNextChunkingMessage', 'writeFlags', 'ensureRunCurrentTerms',
+      "markRunFailed: Could not fetch the run's current terms in 12 attempts (last: timeout of 300000ms exceeded)"
+    ]);
+    expect(exitSpy).toHaveBeenCalledWith(1);
+  });
+
+  it('leaves the terminal error of the run as it is when the task failed because the run was already marked failed', async () => {
+    mockFinishedAnswers = [false, false];
+    // Not failed at start-up; failed (by the task fetching the terms) by the time this one gives up waiting
+    mockTerminalAnswers = [false, true];
+    (ensureRunCurrentTerms as jest.Mock).mockImplementationOnce(async () => {
+      mockCalls.push('ensureRunCurrentTerms');
+      throw new Error('The run was marked failed while waiting for its current terms');
+    });
+
+    await main();
+
+    expect(mockCalls).toEqual(['isAlreadyFinished', 'sendNextChunkingMessage', 'writeFlags', 'ensureRunCurrentTerms']);
+    expect(exitSpy).toHaveBeenCalledWith(1);
   });
 
   it('still cancels at start-up, before chaining or building the cache', async () => {

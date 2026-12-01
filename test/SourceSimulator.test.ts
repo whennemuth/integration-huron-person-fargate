@@ -1,5 +1,5 @@
 import {
-  handler, personIndexFromBuid, readSimulatorHealth, resetSourceSimulatorState, simulationQuery, simulationSettings, simulatorFetchPath,
+  handler, personIndexFromBuid, readSimulatorHealth, resetSourceSimulatorState, simulationQuery, simulationSettings, simulatorFetchPath, simulatorTermsPath, termsOutageUntil,
   DEFAULT_TOTAL_POPULATION, MAX_SIMULATED_DELAY_SECONDS
 } from '../src/chunking/fetch/SourceSimulator';
 import { APIGatewayProxyEventV2, Context } from 'aws-lambda';
@@ -593,6 +593,25 @@ describe('SourceSimulator Lambda Handler', () => {
       expect(await status('1')).toBe(500);
       process.env.MOCK_ERROR_RATE = '1.0';
       expect(await status('0')).toBe(200);
+    });
+
+    it('answers terms requests with a 503 until termsUnavailableUntil, then with the terms', async () => {
+      const status = async (until: string) => assertProxyResult(
+        await handler(createEvent({ termsUnavailableUntil: until }, undefined, '/terms'), mockContext)
+      ).statusCode;
+      expect(await status(new Date(Date.now() + 60_000).toISOString())).toBe(503);
+      expect(await status(new Date(Date.now() - 60_000).toISOString())).toBe(200);
+      expect(await status('not a time')).toBe(200);
+    });
+
+    it('builds the terms fetchPath of a run with its outage, or plain /terms without one', () => {
+      expect(simulatorTermsPath()).toBe('/terms');
+      expect(simulatorTermsPath(new Date('2026-11-30T23:00:00.000Z')))
+        .toBe('/terms?termsUnavailableUntil=2026-11-30T23%3A00%3A00.000Z');
+      expect(termsOutageUntil({ termsUnavailableUntil: '2026-11-30T23:00:00.000Z' }, Date.parse('2026-11-30T22:59:00.000Z')))
+        .toBe('2026-11-30T23:00:00.000Z');
+      expect(termsOutageUntil({ termsUnavailableUntil: '2026-11-30T23:00:00.000Z' }, Date.parse('2026-11-30T23:00:00.000Z')))
+        .toBeUndefined();
     });
 
     it("lets the query's delay override the environment's", async () => {

@@ -16,6 +16,10 @@ describe('RunReporting', () => {
     readFlags: jest.fn().mockResolvedValue(undefined),
     readTerminalError: jest.fn().mockResolvedValue(undefined),
     getAllChunkStatistics: jest.fn().mockResolvedValue([]),
+    getAllChunkStatuses: jest.fn().mockResolvedValue([]),
+    getFailedChunks: jest.fn(async (_syncRunId: string, statuses: any[] = []) => statuses
+      .filter(item => item.status === 'FAILED').map(item => ({ chunkId: item.chunkId, error: item.error }))),
+    readPostProcessorTriggerClaim: jest.fn().mockResolvedValue(undefined),
     getRunErrorsPage: jest.fn().mockResolvedValue({ items: [] })
   });
   const historyTable = () => ({
@@ -154,7 +158,79 @@ describe('RunReporting', () => {
 
       expect(await r.getRunReport(syncRunId)).toEqual({
         syncRunId, status: 'FAILED', metadata: { chunkDirectory }, flags: { bulkReset: false }, terminalError: { errorMessage: 'boom' },
-        progress: sumChunkStatistics([]), reactivated: 0
+        progress: sumChunkStatistics([]), chunkOutcomes: { completed: 0, failed: 0, failures: [] }, reactivated: 0
+      });
+    });
+
+    describe('chunk outcomes and the post-processor trigger (DynamoDB mode, runs without a summary)', () => {
+      const statuses = [
+        { chunkId: '0000', status: 'COMPLETED' },
+        { chunkId: '0001', status: 'FAILED', error: 'terms timeout' },
+        { chunkId: '0002', status: 'COMPLETED' }
+      ];
+
+      it('counts completed and failed chunks and lists the failures, from one query', async () => {
+        const { reporting: r, stats } = reporting('dynamodb');
+        stats.readMetadata.mockResolvedValue({ chunkDirectory, chunkCount: 3, partialOrEmptyChunkEncountered: true });
+        stats.getAllChunkStatuses.mockResolvedValue(statuses);
+
+        const report = await r.getRunReport(syncRunId);
+
+        expect(report?.chunkOutcomes).toEqual({ completed: 2, failed: 1, failures: [{ chunkId: '0001', error: 'terms timeout' }] });
+        expect(report).not.toHaveProperty('postProcessorTrigger');
+        expect(stats.getAllChunkStatuses).toHaveBeenCalledTimes(1);
+        expect(stats.getFailedChunks).toHaveBeenCalledWith(syncRunId, statuses);
+      });
+
+      it('reports the trigger claim, and when the message was sent', async () => {
+        const { reporting: r, stats } = reporting('dynamodb');
+        stats.readMetadata.mockResolvedValue({
+          chunkDirectory, postProcessorTriggered: true, postProcessorTriggeredAt: '2026-10-01T01:00:01.000Z'
+        });
+        stats.readPostProcessorTriggerClaim.mockResolvedValue({ claimedAt: '2026-10-01T01:00:00.000Z', claimedByChunk: '0002' });
+
+        expect((await r.getRunReport(syncRunId))?.postProcessorTrigger).toEqual({
+          claimedAt: '2026-10-01T01:00:00.000Z', claimedByChunk: '0002', sentAt: '2026-10-01T01:00:01.000Z'
+        });
+      });
+
+      it('reports a claim whose message was never sent without sentAt', async () => {
+        const { reporting: r, stats } = reporting('dynamodb');
+        stats.readMetadata.mockResolvedValue({ chunkDirectory });
+        stats.readPostProcessorTriggerClaim.mockResolvedValue({ claimedAt: '2026-10-01T01:00:00.000Z', claimedByChunk: '0002' });
+
+        expect((await r.getRunReport(syncRunId))?.postProcessorTrigger).toEqual({
+          claimedAt: '2026-10-01T01:00:00.000Z', claimedByChunk: '0002'
+        });
+      });
+
+      it('leaves both out when they cannot be read, still reporting the run', async () => {
+        const { reporting: r, stats } = reporting('dynamodb');
+        stats.readMetadata.mockResolvedValue({ chunkDirectory });
+        stats.getAllChunkStatuses.mockRejectedValue(new Error('throttled'));
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+        const report = await r.getRunReport(syncRunId);
+
+        expect(report?.status).toBe('INCOMPLETE');
+        expect(report).not.toHaveProperty('chunkOutcomes');
+        expect(warn).toHaveBeenCalled();
+        warn.mockRestore();
+      });
+
+      it('reads neither for a summarized run, or in S3 mode', async () => {
+        const summarized = reporting('dynamodb');
+        summarized.stats.readRunSummary.mockResolvedValue({ syncRunId, status: 'SUCCEEDED' });
+        await summarized.reporting.getRunReport(syncRunId);
+        (MetadataForS3 as unknown as jest.Mock).mockImplementation(() => ({ readFlags: jest.fn().mockResolvedValue({}), readTerminalError: jest.fn() }));
+        const s3 = reporting('s3');
+        s3.stats.readMetadata.mockResolvedValue({ chunkDirectory });
+
+        const s3Report = await s3.reporting.getRunReport(syncRunId);
+
+        expect(summarized.stats.getAllChunkStatuses).not.toHaveBeenCalled();
+        expect(s3.stats.getAllChunkStatuses).not.toHaveBeenCalled();
+        expect(s3Report).not.toHaveProperty('chunkOutcomes');
       });
     });
 

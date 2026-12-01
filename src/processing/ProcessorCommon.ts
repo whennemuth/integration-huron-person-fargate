@@ -75,26 +75,8 @@ export function resolveCommonFlags(flags: Partial<Flags>, previousStateSourceEnv
   return { previousStateSource, syncPopulation };
 }
 
-/**
- * Applies this run's terms endpoint override (flags.termsEndpoint, set only for simulated-source
- * runs) to the config: only baseUrl and fetchPath change, the apiKey and timeout stay as configured.
- * Returns a copy; the config is returned as-is if there is no override or no terms data source.
- */
-export function applyTermsEndpoint(config: Config, termsEndpoint?: Flags['termsEndpoint']): Config {
-  const { terms } = config.dataSource ?? {};
-  if (!termsEndpoint || !terms) {
-    return config;
-  }
-  const { baseUrl, fetchPath } = termsEndpoint;
-  console.log(`Terms endpoint: ${baseUrl}${fetchPath} (from flags)`);
-  return {
-    ...config,
-    dataSource: {
-      ...config.dataSource,
-      terms: { ...terms, fetchPath, endpointConfig: { ...terms.endpointConfig, baseUrl } }
-    }
-  };
-}
+// The run's terms endpoint override: moved beside the run's current terms, which the chunker fetches with it
+export { applyTermsEndpoint } from '../chunking/RunCurrentTerms';
 
 /**
  * Builds the error tracker, falling back to console-only logging when no statistics table is configured.

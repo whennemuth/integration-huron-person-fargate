@@ -87,4 +87,42 @@ describe('ChunkPopulationReader', () => {
 
     expect(population).toEqual([{ fieldValues: [{ sourceIdentifier: 'U1' }] }]);
   });
+
+  it('refuses to read a population with fewer chunk files than the run wrote', async () => {
+    s3Mock.on(ListObjectsV2Command).resolves({
+      Contents: [{ Key: `${chunkDirectory}/chunk-0000.ndjson` }],
+      IsTruncated: false,
+    });
+
+    const reader = new ChunkPopulationReader({ bucketName, chunkDirectory, region, expectedChunkCount: 2 });
+
+    await expect(reader.getCurrentPopulation()).rejects.toThrow('Found 1 of the 2 chunk files the run wrote');
+    expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0);
+  });
+
+  it('reads the population when every chunk file the run wrote is there', async () => {
+    s3Mock.on(ListObjectsV2Command).resolves({
+      Contents: [{ Key: `${chunkDirectory}/chunk-0000.ndjson` }],
+      IsTruncated: false,
+    });
+    s3Mock.on(GetObjectCommand).resolves({
+      Body: { transformToString: async () => '{"personid":"U1"}' } as any
+    });
+
+    const reader = new ChunkPopulationReader({ bucketName, chunkDirectory, region, expectedChunkCount: 1 });
+
+    expect(await reader.getCurrentPopulation()).toEqual([{ fieldValues: [{ sourceIdentifier: 'U1' }] }]);
+  });
+
+  it('throws when a chunk file cannot be read, rather than leave its people out', async () => {
+    s3Mock.on(ListObjectsV2Command).resolves({
+      Contents: [{ Key: `${chunkDirectory}/chunk-0000.ndjson` }],
+      IsTruncated: false,
+    });
+    s3Mock.on(GetObjectCommand).rejects(new Error('Access Denied'));
+
+    const reader = new ChunkPopulationReader({ bucketName, chunkDirectory, region });
+
+    await expect(reader.getCurrentPopulation()).rejects.toThrow('Access Denied');
+  });
 });

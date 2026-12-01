@@ -106,8 +106,22 @@ the run reporting routes ([API.md](API.md#run-reporting)). Its classes each do o
   chunk processed; deactivations and the summary come next; no percent) or **Stalled** (`RunView.stalledFor(now)`: the
   stall rule below, applied to a run waiting on post-processing too, so one whose post-processor never ran doesn't
   read "Post-processing" forever; the rule `RunActivity` applies for Bulk sync's guard; with its percent unless it
-  stalled while fetching). All amber; green is kept for a finished run. A run without chunk figures keeps
-  "Incomplete", a failed one "Failed".
+  stalled while fetching), or **Stopped** (red: stalled, and `RunView.diagnosis(now)` says it won't finish; below).
+  All amber but Stopped; green is kept for a finished run. A run without chunk figures keeps "Incomplete", a failed one
+  "Failed". A summarized run whose status is `CHUNKS_FAILED` reads "Chunks failed" (amber).
+- **Why a stalled run hasn't finished** (`RunView.diagnosis(now)`, DynamoDB mode: from the report's `chunkOutcomes`
+  and `postProcessorTrigger`; S3 mode keeps the general wording). Each has its own progress line and note:
+  - `never-post-processed` (Stopped): every chunk reported (completed or failed) and no processor claimed the
+    post-processor, as a run with a failed chunk ended before 2026-11-30 (`RunActivity`'s `stopped`). The note, "This
+    run stopped before post-processing", says post-processing won't start, which chunks failed and that their people
+    weren't synced.
+  - `trigger-not-sent` (Stopped): a processor claimed the trigger, but there's no record of the message being sent.
+  - `post-processing-unfinished` (Stalled): the post-processor was started but wrote no summary; check its logs.
+  - `chunks-unreported` (Stalled): some chunks haven't reported. Their tasks may still be working on them (a throttled
+    chunk can outlast the stall rule), so it never says the run won't finish.
+  - Why: a run whose post-processing would never come read "It may still be running" (2026-11-30 staging run).
+- **Failed chunks** (`RunView.failedChunkLines`): from the summary's `failedChunks` or the report's
+  `chunkOutcomes.failures`, one note line per distinct error naming its chunks (at most 5 errors and 20 chunks each).
 - **An unfinished run's figures** (`soFar`) are marked wherever they show. In the list its Added, Updated,
   Deactivated, Errors and Duration are muted (`td.so-far`), with its percent done beside its phase (none while fetching
   or post-processing, or "so far" without chunk figures; Records come from the metadata and aren't marked). Its tiles
@@ -150,8 +164,9 @@ the run reporting routes ([API.md](API.md#run-reporting)). Its classes each do o
   launched moments ago isn't listed yet, its launch note shows above the list (`RunHistoryPage.showLaunch()`,
   `data-run-launch`; [BULK_SYNC.md](BULK_SYNC.md#the-launch-flag)).
 - **`RunDetailView`** is one run: the header (status, population, storage mode, duration, dry run, bulk reset), stat
-  tiles, a note when the run failed, failed post-processing or has no summary yet (for a run with `progress`, saying
-  its figures are summed from the chunks processed so far), and four tabs, each loaded when first opened:
+  tiles, a note when the run failed, failed post-processing, had chunks fail (`CHUNKS_FAILED`), won't finish or has
+  stalled for a known reason (`RunDetailView.diagnosisNote()`), or has no summary yet (for a run with `progress`,
+  saying its figures are summed from the chunks processed so far), and four tabs, each loaded when first opened:
   - **Overview**: the summary; the deletion outcome, whose counts are Removed from source, the deletion step's
     `totalProcessed`, then Deactivated and Failed, which add up to it; and the flags, each shown as its value by
     `RunDetailView.flagValue()`, never as JSON: Started by as `startedByLabel()`, the terms endpoint as one URL, any

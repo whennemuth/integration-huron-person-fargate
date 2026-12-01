@@ -1,6 +1,6 @@
 import { mockClient } from 'aws-sdk-client-mock';
 import { DynamoDBDocumentClient, GetCommand, QueryCommand, BatchWriteCommand, UpdateCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
-import { StatisticsTable, sumChunkStatistics } from '../src/dynamodb/StatisticsTable';
+import { MAX_FAILED_CHUNK_ERROR_LENGTH, MAX_FAILED_CHUNKS_LISTED, StatisticsTable, summarizeFailedChunks, sumChunkStatistics } from '../src/dynamodb/StatisticsTable';
 import { IContext } from '../context/IContext';
 import { StatisticsItem } from '../src/ApiErrorTracking';
 
@@ -129,6 +129,65 @@ describe('StatisticsTable', () => {
         postProcessingSucceeded: false, dryRun: false
       });
       expect(summary.status).toBe('POST_PROCESSING_FAILED');
+    });
+
+    describe('failed chunks', () => {
+      const failedChunks = [
+        { chunkId: '0100', error: 'terms timeout', failedAt: '2026-05-14T12:05:00.000Z' },
+        { chunkId: '0049', error: 'terms timeout' }
+      ];
+
+      it('is CHUNKS_FAILED, counting and listing them by chunk, when post-processing ran and some chunks failed', async () => {
+        mockRun([]);
+        const summary = await statisticsTable.buildRunSummary(integrationTimestamp, {
+          postProcessingSucceeded: true, dryRun: false, failedChunks
+        });
+        expect(summary.status).toBe('CHUNKS_FAILED');
+        expect(summary.chunksFailed).toBe(2);
+        expect(summary.failedChunks).toEqual([
+          { chunkId: '0049', error: 'terms timeout' },
+          { chunkId: '0100', error: 'terms timeout', failedAt: '2026-05-14T12:05:00.000Z' }
+        ]);
+      });
+
+      it('gives way to FAILED and POST_PROCESSING_FAILED', async () => {
+        mockRun([]);
+        const failedRun = await statisticsTable.buildRunSummary(integrationTimestamp, {
+          postProcessingSucceeded: true, dryRun: false, failedChunks,
+          deletion: { status: 'SKIPPED', reason: 'TERMINAL_ERROR', message: 'marked failed' }
+        });
+        const failedPostProcessing = await statisticsTable.buildRunSummary(integrationTimestamp, {
+          postProcessingSucceeded: false, dryRun: false, failedChunks
+        });
+        expect(failedRun.status).toBe('FAILED');
+        expect(failedPostProcessing.status).toBe('POST_PROCESSING_FAILED');
+        expect(failedPostProcessing.chunksFailed).toBe(2);
+      });
+
+      it('is SUCCEEDED with a count of 0 when none failed, and has neither field when they could not be read', async () => {
+        mockRun([]);
+        const none = await statisticsTable.buildRunSummary(integrationTimestamp, {
+          postProcessingSucceeded: true, dryRun: false, failedChunks: []
+        });
+        const unread = await statisticsTable.buildRunSummary(integrationTimestamp, { postProcessingSucceeded: true, dryRun: false });
+        expect(none.status).toBe('SUCCEEDED');
+        expect(none.chunksFailed).toBe(0);
+        expect(none).not.toHaveProperty('failedChunks');
+        expect(unread.status).toBe('SUCCEEDED');
+        expect(unread).not.toHaveProperty('chunksFailed');
+        expect(unread).not.toHaveProperty('failedChunks');
+      });
+
+      it('lists at most MAX_FAILED_CHUNKS_LISTED, each error cut to MAX_FAILED_CHUNK_ERROR_LENGTH, but counts them all', () => {
+        const many = Array.from({ length: MAX_FAILED_CHUNKS_LISTED + 5 }, (_, i) => ({
+          chunkId: String(i).padStart(4, '0'), error: 'x'.repeat(MAX_FAILED_CHUNK_ERROR_LENGTH + 50)
+        }));
+        const { chunksFailed, failedChunks: listed } = summarizeFailedChunks(many);
+        expect(chunksFailed).toBe(MAX_FAILED_CHUNKS_LISTED + 5);
+        expect(listed).toHaveLength(MAX_FAILED_CHUNKS_LISTED);
+        expect(listed![0].chunkId).toBe('0000');
+        expect(listed![0].error).toHaveLength(MAX_FAILED_CHUNK_ERROR_LENGTH + 3);
+      });
     });
 
     it('writes and reads the summary under the RUN_SUMMARY sort key', async () => {
@@ -521,6 +580,54 @@ describe('StatisticsTable', () => {
     });
   });
 
+  describe('current terms of a run', () => {
+    it('claims the fetch on a CURRENT_TERMS_FETCH_CLAIM record, naming the claiming task', async () => {
+      dynamoMock.on(UpdateCommand).resolves({});
+      dynamoMock.on(BatchWriteCommand).resolves({});
+
+      expect(await statisticsTable.claimCurrentTermsFetch(integrationTimestamp, 'msg-1')).toBe(true);
+
+      expect(dynamoMock.commandCalls(UpdateCommand)[0].args[0].input.Key).toEqual({ integrationTimestamp, eventType: 'CURRENT_TERMS_FETCH_CLAIM' });
+      const requestItems = Object.values(dynamoMock.commandCalls(BatchWriteCommand)[0].args[0].input.RequestItems!)[0] as any[];
+      expect(requestItems[0].PutRequest.Item).toMatchObject({ eventType: 'CURRENT_TERMS_FETCH_CLAIM', claimedByChunk: 'msg-1' });
+    });
+
+    it('leaves a claim held for less than 70 minutes to its winner, which may still be retrying', async () => {
+      dynamoMock.on(UpdateCommand).rejects({ name: 'ConditionalCheckFailedException' });
+      dynamoMock.on(GetCommand).resolves({ Item: { claimedAt: new Date(Date.now() - 65 * 60 * 1000).toISOString() } });
+
+      expect(await statisticsTable.claimCurrentTermsFetch(integrationTimestamp, 'msg-2')).toBe(false);
+      expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(1);
+    });
+
+    it('takes over a claim held for longer than 70 minutes: its winner died', async () => {
+      dynamoMock.on(UpdateCommand)
+        .rejectsOnce({ name: 'ConditionalCheckFailedException' })
+        .resolvesOnce({})
+        .resolves({});
+      dynamoMock.on(GetCommand).resolves({ Item: { claimedAt: new Date(Date.now() - 71 * 60 * 1000).toISOString() } });
+      dynamoMock.on(BatchWriteCommand).resolves({});
+
+      expect(await statisticsTable.claimCurrentTermsFetch(integrationTimestamp, 'msg-2')).toBe(true);
+      expect(dynamoMock.commandCalls(UpdateCommand)).toHaveLength(3);
+    });
+
+    it('writes and reads the terms under CURRENT_TERMS', async () => {
+      const currentTerms = { terms: [{ term: '2268' }], fetchedAt: '2026-11-30T06:00:30.000Z', attempts: 2, fetchedBy: 'msg-1' };
+      dynamoMock.on(BatchWriteCommand).resolves({});
+
+      await statisticsTable.writeCurrentTerms(integrationTimestamp, currentTerms);
+
+      const requestItems = Object.values(dynamoMock.commandCalls(BatchWriteCommand)[0].args[0].input.RequestItems!)[0] as any[];
+      expect(requestItems[0].PutRequest.Item).toEqual({ integrationTimestamp, eventType: 'CURRENT_TERMS', ...currentTerms });
+
+      dynamoMock.on(GetCommand).resolves({ Item: { integrationTimestamp, eventType: 'CURRENT_TERMS', ...currentTerms } });
+      expect(await statisticsTable.readCurrentTerms(integrationTimestamp)).toEqual(currentTerms);
+      dynamoMock.on(GetCommand).resolves({});
+      expect(await statisticsTable.readCurrentTerms(integrationTimestamp)).toBeUndefined();
+    });
+  });
+
   describe('releaseProcessorBoostClaim', () => {
     it('deletes the PROCESSOR_BOOST_CLAIM record', async () => {
       dynamoMock.on(BatchWriteCommand).resolves({});
@@ -534,6 +641,30 @@ describe('StatisticsTable', () => {
         integrationTimestamp,
         eventType: 'PROCESSOR_BOOST_CLAIM'
       });
+    });
+  });
+
+  describe('chunk status reads', () => {
+    const statuses = [
+      { integrationTimestamp, eventType: 'CHUNK_STATUS_0000', chunkId: '0000', status: 'COMPLETED', endTime: '2026-05-14T12:01:00.000Z' },
+      { integrationTimestamp, eventType: 'CHUNK_STATUS_0002', chunkId: '0002', status: 'FAILED', endTime: '2026-05-14T12:03:00.000Z', error: 'terms timeout' },
+      { integrationTimestamp, eventType: 'CHUNK_STATUS_0001', status: 'FAILED' },
+      { integrationTimestamp, eventType: 'CHUNK_STATUS_0003', chunkId: '0003', status: 'COMPLETED' },
+      { integrationTimestamp, eventType: 'CHUNK_STATUS_0004', chunkId: '0004', status: 'PROCESSING' }
+    ];
+
+    it('getChunkStatusCounts counts completed and failed chunks from one query', async () => {
+      dynamoMock.on(QueryCommand).resolves({ Items: statuses });
+      expect(await statisticsTable.getChunkStatusCounts(integrationTimestamp)).toEqual({ completed: 2, failed: 2 });
+      expect(dynamoMock.commandCalls(QueryCommand)).toHaveLength(1);
+    });
+
+    it('getFailedChunks lists the failed chunks by chunk, taking the id from the sort key when chunkId is missing', async () => {
+      dynamoMock.on(QueryCommand).resolves({ Items: statuses });
+      expect(await statisticsTable.getFailedChunks(integrationTimestamp)).toEqual([
+        { chunkId: '0001' },
+        { chunkId: '0002', error: 'terms timeout', failedAt: '2026-05-14T12:03:00.000Z' }
+      ]);
     });
   });
 

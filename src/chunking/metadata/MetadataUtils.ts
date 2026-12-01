@@ -34,6 +34,7 @@
     getMetadataKey(chunkDirectory: string): string;
     getFlagsKey(chunkDirectory: string): string;
     getTerminalErrorKey(chunkDirectory: string): string;
+    getCurrentTermsKey(chunkDirectory: string): string;
     extractSyncRunId(chunkDirectory: string): string;
   };
 
@@ -90,6 +91,17 @@
     /**
      * Get terminal error marker key from chunk directory (for S3) or event type (for DynamoDB)
      */
+    /**
+     * Get the run's current terms key from its chunk directory (S3 mode; DynamoDB keeps them in the statistics table)
+     */
+    public getCurrentTermsKey(chunkDirectory?: string): string {
+      chunkDirectory = chunkDirectory ?? this.params.chunkDirectory;
+      if (!chunkDirectory) {
+        throw new Error('chunkDirectory is required');
+      }
+      return `${chunkDirectory}/_current_terms.json`;
+    }
+
     public getTerminalErrorKey(chunkDirectory?: string): string {
       chunkDirectory = chunkDirectory ?? this.params.chunkDirectory;
       if (!chunkDirectory) {

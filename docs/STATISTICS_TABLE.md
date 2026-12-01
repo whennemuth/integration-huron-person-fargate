@@ -10,14 +10,17 @@ dashboard's Run history reads through.
 
 - PK: `integrationTimestamp` (syncRunId), SK: `eventType`.
 - Event types: `METADATA`, `FLAGS`, `TERMINAL_ERROR`, `STATISTICS-chunk-*`, `ERROR:*`, `CHUNK_STATUS_*`,
-  `PROCESSOR_BOOST_CLAIM`, `POST_PROCESSOR_TRIGGER_CLAIM`, `SINGLE_REQUEST_FETCH_CLAIM`, `RUN`, `RUN_SUMMARY` (no
+  `PROCESSOR_BOOST_CLAIM`, `POST_PROCESSOR_TRIGGER_CLAIM`, `SINGLE_REQUEST_FETCH_CLAIM`, `CURRENT_TERMS_FETCH_CLAIM`,
+  `CURRENT_TERMS` (the run's current terms, DynamoDB mode; `_current_terms.json` in S3 mode), `RUN`, `RUN_SUMMARY` (no
   aggregate `STATISTICS` item is ever written: processors always pass a chunkId).
 - `PROCESSOR_BOOST_CLAIM` / `POST_PROCESSOR_TRIGGER_CLAIM` / `SINGLE_REQUEST_FETCH_CLAIM` are `OCCFlag`-guarded claim
   records ensuring exactly one chunker task runs the processor scaling check, exactly one processor task triggers the
   post-processor, and exactly one chunker task fetches a single-person run's person
   ([CHUNKING_END_AND_FAILURE.md](CHUNKING_END_AND_FAILURE.md#a-single-person-run-is-a-full-sync-of-one); see
   [CONCURRENCY_CONTROL.md](CONCURRENCY_CONTROL.md)); the boost and single-request fetch claims are written in S3
-  storage mode too.
+  storage mode too. `CURRENT_TERMS_FETCH_CLAIM` makes exactly one chunker task fetch the run's current terms; it goes
+  stale after 70 minutes (its winner died), and is written in S3 mode too
+  ([CHUNKING_END_AND_FAILURE.md](CHUNKING_END_AND_FAILURE.md#a-runs-current-terms-are-fetched-once)).
 - In DynamoDB mode, METADATA and FLAGS replace S3 mode's `_metadata.json` and `_flags.json` files.
 
 ## The run list (`run-list-index`)
@@ -69,9 +72,12 @@ added/updated/removed) as well as its error counts.
 
 `RUN_SUMMARY` (one per run) is written by `AbstractPostProcessor.main()`'s `finally` block, in both storage modes:
 METADATA plus the summed chunk statistics plus the deletion outcome (`DeletionOutcome`, returned by
-`runDeferredDeletes()`: COMPLETED with counts, SKIPPED with a reason, or FAILED). Status: `SUCCEEDED`, `FAILED`
-(deletes skipped because the run carries a terminal error) or `POST_PROCESSING_FAILED`. Writing it never fails
-post-processing.
+`runDeferredDeletes()`: COMPLETED with counts, SKIPPED with a reason, or FAILED), plus the failed chunks
+(`chunksFailed`, and `failedChunks`: each chunk's id, error and time, at most 100 listed, errors cut to 500
+characters; from CHUNK_STATUS records in DynamoDB mode, failed `_processing_complete` markers in S3 mode; absent when
+they couldn't be read). Status, most serious first: `POST_PROCESSING_FAILED`; `FAILED` (deletes skipped because the
+run carries a terminal error); `CHUNKS_FAILED` (some chunks failed: their people weren't synced this run, and the next
+run syncs them); `SUCCEEDED`. Writing it never fails post-processing.
 
 Runs that never reach the post-processor have no summary; `src/reporting/RunReporting.ts` reports them as
 FAILED/INCOMPLETE from METADATA, FLAGS and the terminal error (S3 files in S3 mode, located via METADATA's
@@ -83,5 +89,8 @@ can't disagree), plus the latest chunk's end time.
 
 `src/reporting/RunReporting.ts` is the read side (no transport): `listRuns`, `listRunPage`, `getRunReport`,
 `getRunChunkStatistics`, paged `getRunErrors` and `getRunChanges` (person-history changes, DynamoDB mode only; S3 mode
-keeps no per-person change record per run). Page cursors are base64url `LastEvaluatedKey`s, rejected unless their key
+keeps no per-person change record per run). A run without a summary, in DynamoDB mode, also gets its chunk outcomes
+(`chunkOutcomes`, from its CHUNK_STATUS records) and its post-processor trigger (`postProcessorTrigger`, from
+POST_PROCESSOR_TRIGGER_CLAIM and METADATA's `postProcessorTriggeredAt`), which tell a run that won't finish
+(`RunActivity`'s `stopped`) from one that may. Page cursors are base64url `LastEvaluatedKey`s, rejected unless their key
 attributes match the requested run (and change type).

@@ -23,6 +23,10 @@ jest.mock('../src/chunking/filedrop/ChunkFromS3');
 jest.mock('../src/TaskProtection');
 jest.mock('../src/Utils');
 jest.mock('integration-huron-person');
+jest.mock('../src/chunking/RunCurrentTerms', () => ({
+  applyTermsEndpoint: (config: any) => config,
+  ensureRunCurrentTerms: jest.fn().mockResolvedValue({ terms: [], fetchedAt: '2026-11-12T17:04:01.000Z', attempts: 1 })
+}));
 
 describe('Chunker Main - Message Deletion', () => {
   let mockChunkerQueue: jest.Mocked<ChunkerQueue>;
@@ -76,7 +80,8 @@ describe('Chunker Main - Message Deletion', () => {
       popMessageFromQueue: jest.fn().mockResolvedValue(mockMessage),
       sendNextChunkingMessage: jest.fn().mockResolvedValue(true),
       createChunkOrdinalAllocator: jest.fn().mockReturnValue(async () => 0),
-      hasAtomicCounterSupport: jest.fn().mockReturnValue(true)
+      hasAtomicCounterSupport: jest.fn().mockReturnValue(true),
+      keepMessageVisible: jest.fn().mockReturnValue(() => undefined)
     } as any;
 
     // Mock ChunkFromAPI

@@ -79,7 +79,10 @@ class BulkSyncView {
         if ( ! syncRunId || kind === 'none') {
             return '<p class="bulk-status-line">No runs yet in this landscape.</p>';
         }
-        const words = { finished: 'finished', failed: 'failed', underway: 'is still underway', stalled: 'has stalled without finishing' }[kind] || kind;
+        const words = {
+            finished: 'finished', failed: 'failed', underway: 'is still underway', stalled: 'has stalled without finishing',
+            stopped: 'stopped before post-processing'
+        }[kind] || kind;
         return `
             <p class="bulk-status-line">
                 The latest run,

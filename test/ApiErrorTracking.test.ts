@@ -541,7 +541,7 @@ describe('TrackingTargetApiErrorProcessor', () => {
 
       expect(console.error).toHaveBeenCalledWith(
         expect.stringContaining('[TrackingTargetApiErrorProcessor] Failed to write error event to DynamoDB'),
-        expect.any(Error)
+        expect.stringContaining('"message":"DynamoDB error"')
       );
     });
 

@@ -54,7 +54,7 @@
  */
 
 import { TestEnvironment } from 'integration-core';
-import { PersonRecordProcessor } from 'integration-huron-person';
+import { PersonRecordProcessor, loggableError } from 'integration-huron-person';
 import { QueueReader } from '../src/Queue';
 
 // Import both processor implementations
@@ -136,7 +136,7 @@ if (require.main === module) {
   ].forEach(testEnvironment.getVar);
 
   main(QueueReader.getInstance()).catch(error => {
-    console.error('Fatal error in processor router:', error);
+    console.error('Fatal error in processor router:', loggableError(error));
     process.exit(1);
   });
 }

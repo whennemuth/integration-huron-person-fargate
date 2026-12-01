@@ -1,6 +1,7 @@
 import { ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs';
 import { ChunkMetadata, MetadataFactoryForBootstrap } from '../chunking/metadata';
+import { loggableError } from 'integration-huron-person';
 
 export const FUNCTION_BASE_NAME = 'post-processor-subscriber';
 
@@ -161,7 +162,7 @@ export async function handler(event: any): Promise<any> {
       return { statusCode: 500, body: 'Failed to trigger post-processor' };
     }
   } catch (error: any) {
-    console.error(`✗ Unexpected error checking/triggering post-processor for ${chunkDirectory}:`, error);
+    console.error(`✗ Unexpected error checking/triggering post-processor for ${chunkDirectory}:`, loggableError(error));
     return { statusCode: 500, body: `Failed to trigger post-processor: ${error.message}` };
   }
 }

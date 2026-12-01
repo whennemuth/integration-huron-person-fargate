@@ -8,6 +8,12 @@ export type ChunkPopulationReaderParams = {
   region?: string;
   /** Raw field name identifying a person in chunk records (default: 'personid') */
   personIdField?: string;
+  /**
+   * How many chunk files the run wrote (its METADATA chunkCount). If fewer are found, reading throws rather than
+   * return a population missing the people of the absent chunks, who would then look removed from the source and be
+   * deactivated. A chunk file that can't be read throws too (GetObject's own error).
+   */
+  expectedChunkCount?: number;
 };
 
 /**
@@ -29,11 +35,15 @@ export class ChunkPopulationReader {
   }
 
   public async getCurrentPopulation(logChunks:boolean=false): Promise<FieldSet[]> {
-    const { bucketName, chunkDirectory, region, personIdField = 'personid' } = this.params;
+    const { bucketName, chunkDirectory, region, personIdField = 'personid', expectedChunkCount } = this.params;
 
     const timer = new Timer();
     timer.start();
     const chunkKeys = await this.chunkFileManager.listChunkFiles(bucketName, chunkDirectory, region);
+    if (expectedChunkCount !== undefined && chunkKeys.length < expectedChunkCount) {
+      throw new Error(`Found ${chunkKeys.length} of the ${expectedChunkCount} chunk files the run wrote in ` +
+        `s3://${bucketName}/${chunkDirectory}/: the current population would be missing people, so it isn't read`);
+    }
     console.log(`Reading ${chunkKeys.length} chunk file(s) for current population from s3://${bucketName}/${chunkDirectory}/`);
 
     const s3Client = new S3Client({ region });

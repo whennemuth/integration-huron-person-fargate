@@ -4,6 +4,7 @@ import { SyncPopulation } from '../../../docker/chunkTypes';
 import { TaskParameters } from './ChunkFromAPI';
 import { CHUNKER_SUBSCRIBER_BASE_NAME } from '../../Utils';
 import { previousStateRefusal, previousStateSourceIn } from '../PreviousStateSource';
+import { loggableError } from 'integration-huron-person';
 
 export const FUNCTION_BASE_NAME = CHUNKER_SUBSCRIBER_BASE_NAME;
 
@@ -160,7 +161,7 @@ export async function handleApiEvent(event: ApiChunkerEvent, chunkerQueueUrl?:st
     console.log('   QueueProcessingFargateService will auto-scale to process this message');
     return { statusCode: 200, body: 'Message sent to chunker queue' };
   } catch (error) {
-    console.error('❌ Failed to send message to queue:', error);
+    console.error('❌ Failed to send message to queue:', loggableError(error));
     throw error;
   }
 }

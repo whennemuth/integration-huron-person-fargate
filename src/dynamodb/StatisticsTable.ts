@@ -28,7 +28,8 @@ export const RUN_MARKER_SORT_KEY = 'RUN';
 export type RunIdPage = { syncRunIds: string[], hasOlder: boolean };
 export const RUN_SUMMARY_SORT_KEY = 'RUN_SUMMARY';
 
-export type DeletionSkipReason = 'TERMINAL_ERROR' | 'PERSON_DELTA' | 'DELETES_DISABLED' | 'NO_MERGE_OUTPUT' | 'MISSING_TABLES';
+/** Why deletions were skipped. CHUNKS_FAILED: S3 mode only, whose current population comes from the chunks' deltas */
+export type DeletionSkipReason = 'TERMINAL_ERROR' | 'PERSON_DELTA' | 'DELETES_DISABLED' | 'NO_MERGE_OUTPUT' | 'MISSING_TABLES' | 'CHUNKS_FAILED';
 
 /** What the post-processor's deferred-deletes step did for a run. */
 export type DeletionOutcome =
@@ -36,7 +37,28 @@ export type DeletionOutcome =
   | { status: 'SKIPPED'; reason: DeletionSkipReason; message: string }
   | { status: 'FAILED'; message: string };
 
-export type RunSummaryStatus = 'SUCCEEDED' | 'FAILED' | 'POST_PROCESSING_FAILED';
+/**
+ * A summarized run's outcome. CHUNKS_FAILED: post-processing ran, but some chunks failed (their people weren't synced
+ * this run, and the next run syncs them).
+ */
+export type RunSummaryStatus = 'SUCCEEDED' | 'CHUNKS_FAILED' | 'FAILED' | 'POST_PROCESSING_FAILED';
+
+/** A chunk whose processing failed: from its CHUNK_STATUS record (DynamoDB mode) or its failed marker (S3 mode) */
+export type FailedChunk = {
+  chunkId: string;
+  error?: string;
+  failedAt?: string;
+};
+
+/** How many failed chunks a summary lists (all are counted), and how much of each one's error it keeps */
+export const MAX_FAILED_CHUNKS_LISTED = 100;
+export const MAX_FAILED_CHUNK_ERROR_LENGTH = 500;
+
+/** How many of a run's chunks have reported a CHUNK_STATUS of each outcome */
+export type ChunkStatusCounts = {
+  completed: number;
+  failed: number;
+};
 
 /** A run's record counts, summed over its chunks' IntegrationResult counts */
 export type RunResults = {
@@ -102,6 +124,29 @@ export const sumChunkStatistics = (chunks: StatisticsItem[]): ChunkTotals => {
   };
 };
 
+/**
+ * The summary's failed chunk fields: all of them counted, the first MAX_FAILED_CHUNKS_LISTED (by chunk) listed, each
+ * error cut to MAX_FAILED_CHUNK_ERROR_LENGTH, so a run whose every chunk failed still fits a DynamoDB item. Nothing
+ * when they couldn't be read; only the count (0) when none failed.
+ */
+export const summarizeFailedChunks = (failedChunks?: FailedChunk[]): Pick<RunSummary, 'chunksFailed' | 'failedChunks'> => {
+  if (!failedChunks) {
+    return {};
+  }
+  if (failedChunks.length === 0) {
+    return { chunksFailed: 0 };
+  }
+  const listed = [...failedChunks]
+    .sort((a, b) => a.chunkId.localeCompare(b.chunkId))
+    .slice(0, MAX_FAILED_CHUNKS_LISTED)
+    .map(({ chunkId, error, failedAt }) => ({
+      chunkId,
+      ...(error ? { error: error.length > MAX_FAILED_CHUNK_ERROR_LENGTH ? `${error.substring(0, MAX_FAILED_CHUNK_ERROR_LENGTH)}...` : error } : {}),
+      ...(failedAt ? { failedAt } : {})
+    }));
+  return { chunksFailed: failedChunks.length, failedChunks: listed };
+};
+
 /** The METADATA record's one-time descriptive fields, which whichever write arrives first sets */
 export type MetadataDescriptiveFields = {
   source: string;
@@ -131,6 +176,10 @@ export type RunSummary = {
   totalRecords?: number;
   /** Chunks that wrote a STATISTICS-chunk item; fewer than chunkCount if processor tasks died */
   chunksReported: number;
+  /** Chunks whose processing failed (absent in summaries written before it was recorded) */
+  chunksFailed?: number;
+  /** The failed chunks, sorted by chunk, at most MAX_FAILED_CHUNKS_LISTED of them; absent when none failed */
+  failedChunks?: FailedChunk[];
   results: RunResults;
   totalErrors: number;
   throttleCount: number;
@@ -186,8 +235,9 @@ export class StatisticsTable {
   }
 
   /**
-   * Assemble a run's summary from its METADATA record and STATISTICS-chunk items. A deletion step
-   * skipped because the run was marked failed makes the run FAILED, even if post-processing succeeded.
+   * Assemble a run's summary from its METADATA record and STATISTICS-chunk items. The status, most serious first:
+   * POST_PROCESSING_FAILED; FAILED (a deletion step skipped because the run was marked failed, even if
+   * post-processing succeeded); CHUNKS_FAILED (some chunks failed); SUCCEEDED.
    */
   public buildRunSummary = async (syncRunId: string, params: {
     postProcessingSucceeded: boolean;
@@ -198,8 +248,10 @@ export class StatisticsTable {
     startedBy?: unknown;
     /** The run's Flags.processorScalingCapacity, read with startedBy */
     processorScalingCapacity?: unknown;
+    /** The run's failed chunks, which the caller reads (by storage mode); undefined if they couldn't be read */
+    failedChunks?: FailedChunk[];
   }): Promise<RunSummary> => {
-    const { postProcessingSucceeded, storageMode, dryRun, deletion } = params;
+    const { postProcessingSucceeded, storageMode, dryRun, deletion, failedChunks } = params;
     const startedBy = RunStarter.from(params.startedBy);
     const processorScalingCapacity = ProcessorCapacity.from(params.processorScalingCapacity);
     const metadata = await this.readMetadata(syncRunId) ?? {};
@@ -211,6 +263,8 @@ export class StatisticsTable {
       status = 'POST_PROCESSING_FAILED';
     } else if (deletion?.status === 'SKIPPED' && deletion.reason === 'TERMINAL_ERROR') {
       status = 'FAILED';
+    } else if (failedChunks && failedChunks.length > 0) {
+      status = 'CHUNKS_FAILED';
     }
 
     return {
@@ -226,6 +280,7 @@ export class StatisticsTable {
       chunkCount: metadata.chunkCount,
       totalRecords: metadata.totalRecords,
       ...totals,
+      ...summarizeFailedChunks(failedChunks),
       deletion,
       ...(startedBy ? { startedBy } : {}),
       ...(processorScalingCapacity ? { processorScalingCapacity } : {})
@@ -467,6 +522,20 @@ export class StatisticsTable {
    * 
    * @returns the marker fields if the run was marked failed, undefined otherwise
    */
+  /**
+   * The run's POST_PROCESSOR_TRIGGER_CLAIM, if a processor has claimed the trigger: when, and by which chunk (absent
+   * if the winner died between winning and recording it)
+   */
+  public async readPostProcessorTriggerClaim(syncRunId: string): Promise<{ claimedAt?: string; claimedByChunk?: string } | undefined> {
+    const item = await this.table.getItem({ partitionKeyValue: syncRunId, sortKeyValue: 'POST_PROCESSOR_TRIGGER_CLAIM' });
+    if (!item) return undefined;
+    const { claimedAt, claimedByChunk } = item;
+    return {
+      ...(claimedAt ? { claimedAt: String(claimedAt) } : {}),
+      ...(claimedByChunk !== undefined ? { claimedByChunk: String(claimedByChunk) } : {})
+    };
+  }
+
   public async readTerminalError(syncRunId: string): Promise<Record<string, any> | undefined> {
     const item = await this.table.getItem({ 
       partitionKeyValue: syncRunId, sortKeyValue: 'TERMINAL_ERROR' 
@@ -670,15 +739,31 @@ export class StatisticsTable {
   }
 
   /**
-   * Get count of completed chunks for a sync run.
-   * Counts CHUNK_STATUS records with status === 'COMPLETED'.
-   * 
-   * @param syncRunId - ISO timestamp identifying the sync run
-   * @returns Number of completed chunks
+   * How many of a run's chunks have reported each outcome, from one query of its CHUNK_STATUS records. A chunk that
+   * has reported either has finished: the run's processing is over once completed + failed reaches its chunk count.
    */
-  public async getCompletedChunkCount(syncRunId: string): Promise<number> {
+  public async getChunkStatusCounts(syncRunId: string): Promise<ChunkStatusCounts> {
     const statuses = await this.getAllChunkStatuses(syncRunId);
-    return statuses.filter(item => item.status === 'COMPLETED').length;
+    return {
+      completed: statuses.filter(item => item.status === 'COMPLETED').length,
+      failed: statuses.filter(item => item.status === 'FAILED').length
+    };
+  }
+
+  /**
+   * The run's failed chunks, from their CHUNK_STATUS records, sorted by chunk
+   * @param statuses The run's CHUNK_STATUS records, if already read (getAllChunkStatuses()), to save the query
+   */
+  public async getFailedChunks(syncRunId: string, statuses?: any[]): Promise<FailedChunk[]> {
+    statuses = statuses ?? await this.getAllChunkStatuses(syncRunId);
+    return statuses
+      .filter(item => item.status === 'FAILED')
+      .map(item => ({
+        chunkId: String(item.chunkId ?? `${item[DYNAMODB_SORT_KEY]}`.replace(/^CHUNK_STATUS_/, '')),
+        ...(item.error ? { error: String(item.error) } : {}),
+        ...(item.endTime ? { failedAt: String(item.endTime) } : {})
+      }))
+      .sort((a, b) => a.chunkId.localeCompare(b.chunkId));
   }
 
   /**
@@ -693,11 +778,51 @@ export class StatisticsTable {
    * @returns true if this call won the claim, false if another task already holds it
    */
   public async claimProcessorBoost(syncRunId: string, claimedByChunk?: string): Promise<boolean> {
+    return this.claimUnlessFresh(syncRunId, 'PROCESSOR_BOOST_CLAIM', StatisticsTable.PROCESSOR_BOOST_CLAIM_STALE_AFTER_MS, claimedByChunk);
+  }
+
+  /**
+   * How long the current terms fetch claim holds: longer than its winner can spend fetching (12 attempts of up to
+   * 5 minutes each, with pauses between them: src/chunking/RunCurrentTerms.ts), so a slow winner is never doubled,
+   * yet a winner that died doesn't leave the run waiting for good.
+   */
+  public static readonly CURRENT_TERMS_FETCH_CLAIM_STALE_AFTER_MS = 70 * 60 * 1000;
+
+  /**
+   * Attempt to claim the run's one fetch of its current terms (CURRENT_TERMS_FETCH_CLAIM; src/chunking/RunCurrentTerms.ts):
+   * exactly one chunker task fetches them for the whole run. A claim older than CURRENT_TERMS_FETCH_CLAIM_STALE_AFTER_MS
+   * is taken over, since its winner must have died.
+   * @param claimedBy Identifies the chunker task that claimed it, so its log stream can be found later
+   * @returns true if this call won the claim, false if another task holds it
+   */
+  public async claimCurrentTermsFetch(syncRunId: string, claimedBy?: string): Promise<boolean> {
+    return this.claimUnlessFresh(syncRunId, 'CURRENT_TERMS_FETCH_CLAIM', StatisticsTable.CURRENT_TERMS_FETCH_CLAIM_STALE_AFTER_MS, claimedBy);
+  }
+
+  /** Write the run's current terms (CURRENT_TERMS), fetched once for every processor */
+  public async writeCurrentTerms(syncRunId: string, currentTerms: Record<string, any>): Promise<void> {
+    await this.table.putItem({ ...currentTerms, [DYNAMODB_PARTITION_KEY]: syncRunId, [DYNAMODB_SORT_KEY]: 'CURRENT_TERMS' });
+  }
+
+  /** The run's current terms (CURRENT_TERMS), or undefined if they haven't been fetched */
+  public async readCurrentTerms(syncRunId: string): Promise<Record<string, any> | undefined> {
+    const item = await this.table.getItem({ partitionKeyValue: syncRunId, sortKeyValue: 'CURRENT_TERMS' });
+    if (!item) return undefined;
+    const { [DYNAMODB_PARTITION_KEY]: _, [DYNAMODB_SORT_KEY]: __, ...currentTerms } = item;
+    return currentTerms;
+  }
+
+  /**
+   * Claim the run's `sortKeyValue` record (OCCFlag on `claimedAt`): exactly one concurrent caller wins. If the existing
+   * claim is older than `staleAfterMs`, its winner likely crashed or was killed before releasing it, so it's cleared
+   * and claimed again rather than blocking for good. Two callers that both find it stale can both win.
+   */
+  private async claimUnlessFresh(syncRunId: string, sortKeyValue: string, staleAfterMs: number, claimedBy?: string): Promise<boolean> {
     const { tableName, region } = this;
     const claimFlag = new OCCFlag({
       tableName, region,
       partitionKeyName: DYNAMODB_PARTITION_KEY, partitionKeyValue: syncRunId,
-      sortKeyName: DYNAMODB_SORT_KEY, sortKeyValue: 'PROCESSOR_BOOST_CLAIM',
+      sortKeyName: DYNAMODB_SORT_KEY, sortKeyValue,
       attributeName: 'claimedAt'
     });
 
@@ -716,19 +841,19 @@ export class StatisticsTable {
     if (!won) {
       const existingClaimedAt = await claimFlag.getValue();
       const ageMs = existingClaimedAt ? Date.now() - new Date(existingClaimedAt).getTime() : 0;
-      if (ageMs > StatisticsTable.PROCESSOR_BOOST_CLAIM_STALE_AFTER_MS) {
-        console.warn(`⚠️  Existing processor boost claim is stale (${Math.round(ageMs / 1000)}s old) - clearing and retrying.`);
+      if (ageMs > staleAfterMs) {
+        console.warn(`⚠️  Existing ${sortKeyValue} is stale (${Math.round(ageMs / 1000)}s old) - clearing and retrying.`);
         await claimFlag.unset();
         won = await attempt(claimedAt);
       }
     }
 
-    if (won && claimedByChunk !== undefined) {
+    if (won && claimedBy !== undefined) {
       await this.table.putItem({
         [DYNAMODB_PARTITION_KEY]: syncRunId,
-        [DYNAMODB_SORT_KEY]: 'PROCESSOR_BOOST_CLAIM',
+        [DYNAMODB_SORT_KEY]: sortKeyValue,
         claimedAt,
-        claimedByChunk
+        claimedByChunk: claimedBy
       });
     }
 

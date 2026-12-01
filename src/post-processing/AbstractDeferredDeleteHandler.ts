@@ -1,5 +1,5 @@
 import { BasicPushAllOperation, FieldSet, TestEnvironment } from "integration-core";
-import { BasicCache, Cache, Config, ConfigManager, FieldDefinitions, HuronPersonDataTarget, ReadPerson, TargetPersonDeleteType } from "integration-huron-person";
+import { BasicCache, Cache, Config, ConfigManager, FieldDefinitions, HuronPersonDataTarget, loggableError, ReadPerson, TargetPersonDeleteType } from "integration-huron-person";
 import { TrackingTargetApiErrorProcessor } from "../ApiErrorTracking";
 import { getLocalConfig } from "../Utils";
 
@@ -166,8 +166,7 @@ export abstract class AbstractDeferredDeleteHandler {
       };
 
     } catch (error: any) {
-      console.error(`Failed to process soft deletes: ${error.message}`);
-      console.error(error.stack);
+      console.error('Failed to process soft deletes:', loggableError(error));
       throw error;
     }
   }

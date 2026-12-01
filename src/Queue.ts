@@ -1,4 +1,5 @@
 import { DeleteMessageCommand, DeleteMessageCommandInput, DeleteMessageCommandOutput, ReceiveMessageCommand, SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
+import { loggableError } from 'integration-huron-person';
 
 /**
  * Represents the next chunk to be processed
@@ -70,7 +71,7 @@ export class SQSMessageSender extends QueueMessageSender {
       console.log(`   Message: ${JSON.stringify(message)}`);
       return true;
     } catch (error) {
-      console.error(`❌ Error sending message to SQS queue ${this.queueUrl}:`, error);
+      console.error(`❌ Error sending message to SQS queue ${this.queueUrl}:`, loggableError(error));
       return false;
     }
   }
@@ -230,7 +231,7 @@ export class SQSQueueReader extends QueueReader {
 
       return { bucketName, s3Key };
     } catch (error) {
-      console.error('Error receiving message from SQS:', error);
+      console.error('Error receiving message from SQS:', loggableError(error));
       return undefined;
     }
   }
@@ -264,7 +265,7 @@ export class SQSQueueReader extends QueueReader {
         console.warn('No receipt handle provided - cannot delete message from queue');
       }
     } catch (error) {
-      console.error('Error deleting message from SQS:', error);
+      console.error('Error deleting message from SQS:', loggableError(error));
       // Don't throw - message will become visible again after visibility timeout
     }
   }

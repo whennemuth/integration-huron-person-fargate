@@ -1077,6 +1077,11 @@ code, pre, kbd, samp {
     color: var(--hp-text-secondary);
 }
 
+/* A failed chunk line (run-history.js, RunView.failedChunkLines): errors can be long and unbroken */
+.run-note-detail {
+    overflow-wrap: anywhere;
+}
+
 /* Bulk sync page (bulk-sync.js): the form, its confirmation, and the status panel */
 [data-bulk-form] .run-note {
     margin-bottom: 1rem;

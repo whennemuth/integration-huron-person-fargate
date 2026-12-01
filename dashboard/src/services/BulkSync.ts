@@ -373,7 +373,7 @@ type SettingValue = Omit<BulkSyncSetting, 'name'>;
  *
  * Guards, until phase 6's roles decide who may start a run: no start in a production-toned landscape, none when the
  * dashboard's environment lacks what a start needs, none while the newest run is underway (a stalled one needs
- * overrideStalled), and none while the chunker or processor subscriber is left in DRY_RUN (by the manual Runner),
+ * overrideStalled; a stopped one, which won't finish, needs nothing), and none while the chunker or processor subscriber is left in DRY_RUN (by the manual Runner),
  * which would swallow the run. describe() reports the first that applies; plan() and start() throw it.
  */
 export class BulkSync implements BulkSyncService {

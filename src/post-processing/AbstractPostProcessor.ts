@@ -25,8 +25,9 @@ import { Timer } from 'integration-core';
 import { TaskProtection } from '../TaskProtection';
 import { MetadataFactoryForBootstrap } from '../chunking/metadata';
 import { StandardMetadataUtils } from '../chunking/metadata/MetadataUtils';
-import { DeletionOutcome, StatisticsTable } from '../dynamodb/StatisticsTable';
+import { DeletionOutcome, FailedChunk, StatisticsTable } from '../dynamodb/StatisticsTable';
 import { AbstractDeferredDeleteHandler } from './AbstractDeferredDeleteHandler';
+import { loggableError } from 'integration-huron-person';
 
 export type TaskParameters = {
   createdAt?: string; // Timestamp from chunker metadata (when chunking started)
@@ -102,7 +103,7 @@ export abstract class AbstractPostProcessor {
         console.log('Task parameters from SQS:', JSON.stringify(body));
         return body;
       } catch (error) {
-        console.error('Error reading from SQS queue:', error);
+        console.error('Error reading from SQS queue:', loggableError(error));
         return null;
       }  
     }
@@ -140,7 +141,29 @@ export abstract class AbstractPostProcessor {
    * @param params Context for deletion processing
    * @returns What the deletion step did, recorded in the run summary
    */
-  protected abstract runDeferredDeletes(mergeResult: MergeResult): Promise<DeletionOutcome>; 
+  protected abstract runDeferredDeletes(mergeResult: MergeResult): Promise<DeletionOutcome>;
+
+  /**
+   * The run's failed chunks, for its summary: from CHUNK_STATUS records (DynamoDB mode) or failed
+   * _processing_complete markers (S3 mode). May throw; the summary is then written without them.
+   */
+  protected abstract readFailedChunks(params: {
+    syncRunId: string; chunkDirectory: string; bucketName?: string; region?: string; statisticsTable: StatisticsTable;
+  }): Promise<FailedChunk[]>;
+
+  /** readFailedChunks(), or undefined (logged) if they can't be read: a summary never fails for want of them */
+  private async failedChunksForSummary(params: Parameters<AbstractPostProcessor['readFailedChunks']>[0]): Promise<FailedChunk[] | undefined> {
+    try {
+      const failedChunks = await this.readFailedChunks(params);
+      if (failedChunks.length > 0) {
+        console.warn(`⚠️  ${failedChunks.length} chunk(s) failed in this run: ${failedChunks.map(({ chunkId }) => chunkId).join(', ')}`);
+      }
+      return failedChunks;
+    } catch (error) {
+      console.warn(`⚠️  The run's failed chunks couldn't be read for its summary:`, loggableError(error));
+      return undefined;
+    }
+  } 
 
   public getChunkingStartTime = async (): Promise<Date | null> => {
     const taskParams = await this.getTaskParameters();
@@ -167,7 +190,8 @@ export abstract class AbstractPostProcessor {
         storageMode: PREVIOUS_STORAGE_TYPE?.toLowerCase(),
         dryRun: `${DRY_RUN}`.trim().toLowerCase() === 'true',
         deletion,
-        ...await this.readSummaryFlags(chunkDirectory, bucketName, region)
+        ...await this.readSummaryFlags(chunkDirectory, bucketName, region),
+        failedChunks: await this.failedChunksForSummary({ syncRunId, chunkDirectory, bucketName, region, statisticsTable })
       });
       await statisticsTable.writeRunSummary(summary);
       console.log(`✓ Run summary written for ${syncRunId} (status: ${summary.status})`);
@@ -246,8 +270,7 @@ export abstract class AbstractPostProcessor {
       exitCode = 0;
 
     } catch (error: any) {
-      console.error('\n✗ Post-processing failed:', error.message);
-      console.error(error.stack);
+      console.error('\n✗ Post-processing failed:', loggableError(error));
       exitCode = 1;
     } finally {
       timer.stop();

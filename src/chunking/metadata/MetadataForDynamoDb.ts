@@ -6,6 +6,10 @@ import {
   ChunkMetadata,
   ClaimProcessorBoostParams,
   ClaimSingleRequestFetchParams,
+  ClaimCurrentTermsFetchParams,
+  CurrentTermsParams,
+  RunCurrentTerms,
+  WriteCurrentTermsParams,
   Flags,
   MarkRunFailedParams,
   ReadFlagsParams,
@@ -376,6 +380,25 @@ export class MetadataForDynamoDb implements IMetadataStorage {
   /**
    * Attempt to claim the run's one fetch of a single-request source.
    */
+  /** Claim the run's one fetch of its current terms (CURRENT_TERMS_FETCH_CLAIM in the statistics table) */
+  public async claimCurrentTermsFetch(params: ClaimCurrentTermsFetchParams): Promise<boolean> {
+    const { chunkDirectory, claimedByChunk } = params;
+    const syncRunId = this.metadataUtils.extractSyncRunId(chunkDirectory);
+    return this.statisticsTable.claimCurrentTermsFetch(syncRunId, claimedByChunk);
+  }
+
+  /** Write the run's current terms (CURRENT_TERMS in the statistics table) */
+  public async writeCurrentTerms(params: WriteCurrentTermsParams): Promise<void> {
+    const syncRunId = this.metadataUtils.extractSyncRunId(params.chunkDirectory);
+    await this.statisticsTable.writeCurrentTerms(syncRunId, params.currentTerms);
+  }
+
+  /** The run's current terms (CURRENT_TERMS in the statistics table), or undefined */
+  public async readCurrentTerms(params: CurrentTermsParams): Promise<RunCurrentTerms | undefined> {
+    const syncRunId = this.metadataUtils.extractSyncRunId(params.chunkDirectory);
+    return await this.statisticsTable.readCurrentTerms(syncRunId) as RunCurrentTerms | undefined;
+  }
+
   public async claimSingleRequestFetch(params: ClaimSingleRequestFetchParams): Promise<boolean> {
     const { chunkDirectory, claimedByChunk } = params;
     const syncRunId = this.metadataUtils.extractSyncRunId(chunkDirectory);

@@ -197,8 +197,9 @@ history and Overview: [docs/PAGES.md](docs/PAGES.md). Bulk sync and the launch f
 - **A page with details** (`PAGES_WITH_DETAILS`, e.g. `#runs/<syncRunId>`) must ignore a repeat call when its fragment
   changes (`popstate` and `hashchange` both fire).
 - **Run history** (`public/js/run-history.js`): an unfinished run shows its phase (Fetching, Processing,
-  Post-processing, Stalled), figures marked "so far", and percent done counted in **chunks** (`chunksReported` ÷
-  `chunkCount`), never in records, which count only changed people.
+  Post-processing, Stalled, or Stopped when `RunView.diagnosis()` shows it won't finish; never say a run may still
+  finish when its chunk outcomes say it won't), figures marked "so far", and percent done counted in **chunks**
+  (`chunksReported` ÷ `chunkCount`), never in records, which count only changed people.
 - **Bulk sync** (`src/services/BulkSync.ts`, `public/js/bulk-sync.js`): what is started is what was reviewed (Review
   run locks the fields). The run's `previousStateSource` is one of three choices: `storage-then-target` (the
   default), `storage`, or `target` (Bulk reset). The run's `startedBy` comes from the signed-in user. A started run is

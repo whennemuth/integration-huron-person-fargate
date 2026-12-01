@@ -30,7 +30,10 @@ the processor maximum, a mock reset, the counter reset and a parallel start, in 
 **Chunking**:
 - `ChunkerQueue.ts` (harness `CHUNKER_QUEUE`): the chunker task's single queue message, and the chained message to the
   next task (`sendNextChunkingMessage()`, which re-forwards the run's fields); the offset and chunk-ordinal counter
-  names.
+  names; `keepMessageVisible()`, the heartbeat that keeps a task's message hidden while it waits.
+- `RunCurrentTerms.ts`: the run's current terms, fetched once per run (`ensureRunCurrentTerms()`: one task wins
+  `CURRENT_TERMS_FETCH_CLAIM` and fetches them, up to 12 attempts; the rest wait), read by the processors
+  (`readRunTermsDataSource()`); `applyTermsEndpoint()`, a simulated run's terms endpoint.
 - `fetch/ChunkFromAPI.ts` (harness `CHUNK_FROM_API`): a chunker task's work against the source API (`TaskParameters`
   from the queue message, `runChunking()`), and `findMissingChunkOrdinals()`.
 - `fetch/BigJsonFetch.ts` (harness `BIG_JSON_FETCH`): pages the source and streams the response into chunks; ordinals
@@ -59,6 +62,10 @@ writes and status checks, including the run's running `totalRecords`), `ChunkFil
 
 ## Rules and pitfalls
 
+- **No chunk before its run's terms**: every chunker task runs `ensureRunCurrentTerms()` after writing Flags and before
+  chunking, so the processors never fetch the terms themselves. A terms failure fails the run (TERMINAL_ERROR).
+- **A chunker task deletes its message only when it finishes**, and the queue's visibility timeout is 15 minutes: wrap
+  anything that can take longer before chunking in `keepMessageVisible()`, or the message goes to another task.
 - **A per-run value travels the messages**: `ApiChunkerEvent` -> queue message -> `TaskParameters` ->
   `sendNextChunkingMessage()` -> Flags (`docker/chunker.ts`). A new per-run field must be added at every step, or
   chained tasks lose it. The Runner's `Config` never reaches the tasks.

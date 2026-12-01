@@ -1,5 +1,6 @@
 import { Config, DataSourceConfig } from "integration-huron-person";
 import { TaskParameters } from "./ChunkFromAPI";
+import { loggableError } from 'integration-huron-person';
 
 /**
  * The chunking process may have consumed an SQS message that specifies a baseUrl and/or
@@ -93,7 +94,7 @@ export class ChunkConfigOverride {
       }
     }
     catch(e) {
-      console.error('Error overriding config with message parameters:', e);
+      console.error('Error overriding config with message parameters:', loggableError(e));
       this.messages.push(`Error overriding config with message parameters: ${e}`);
     }
     finally {
