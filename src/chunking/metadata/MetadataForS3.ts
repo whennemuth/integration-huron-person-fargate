@@ -11,6 +11,8 @@ import {
   ClaimSingleRequestFetchParams,
   ClaimCurrentTermsFetchParams,
   CurrentTermsParams,
+  PriorRunCurrentTerms,
+  ReadPriorCurrentTermsParams,
   RunCurrentTerms,
   WriteCurrentTermsParams,
   Flags,
@@ -24,6 +26,7 @@ import {
   WriteMetadataParams
 } from './IMetadataStorage';
 import { StandardMetadataUtils, validateMetadata } from './MetadataUtils';
+import { findPriorCurrentTerms } from './PriorCurrentTerms';
 
 /**
  * S3-based metadata management implementation.
@@ -545,6 +548,29 @@ export class MetadataForS3 implements IMetadataStorage {
       }
       throw error;
     }
+  }
+
+  /**
+   * The most recent earlier run's usable current terms within maxAgeMs, or undefined: runs listed from the statistics
+   * table, each one's terms read from _current_terms.json in its chunk directory (from its METADATA)
+   */
+  public async readPriorCurrentTerms(params: ReadPriorCurrentTermsParams): Promise<PriorRunCurrentTerms | undefined> {
+    const { bucketName, chunkDirectory, region, maxAgeMs } = params;
+    if (!this.statisticsTableName) {
+      throw new Error("statisticsTableName is required to find a prior run's current terms");
+    }
+    const statisticsTable = StatisticsTable.fromTableName(this.statisticsTableName, region);
+    return findPriorCurrentTerms({
+      syncRunId: this.metadataUtils.extractSyncRunId(chunkDirectory),
+      maxAgeMs,
+      listRuns: page => statisticsTable.getRunIdsPage(page),
+      readRunCurrentTerms: async syncRunId => {
+        const metadata = await statisticsTable.readMetadata(syncRunId);
+        return metadata?.chunkDirectory
+          ? this.readCurrentTerms({ bucketName, chunkDirectory: metadata.chunkDirectory, region })
+          : undefined;
+      }
+    });
   }
 
   public async claimSingleRequestFetch(params: ClaimSingleRequestFetchParams): Promise<boolean> {

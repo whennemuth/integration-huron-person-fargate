@@ -112,7 +112,10 @@ This landscape's sync runs, read in-process from its tables and chunks bucket th
   counts a reactivation among the updated. A run without a summary, in DynamoDB mode, also carries `chunkOutcomes`
   (`{ completed, failed, failures }`, from its CHUNK_STATUS records; `failures` lists at most 100) and, once a
   processor has claimed its post-processor trigger, `postProcessorTrigger` (`{ claimedAt, claimedByChunk, sentAt? }`);
-  a summary may carry `chunksFailed` and `failedChunks`, and the status `CHUNKS_FAILED`.
+  a summary may carry `chunksFailed` and `failedChunks`, and the status `CHUNKS_FAILED`. Any run whose current terms
+  were fetched carries `termsFetch` (`{ fetchedAt, attempts, failedAttempts?, fromPriorRun? }`, `failedAttempts`
+  being `{ attempt, at, error }` for each attempt that failed, and `fromPriorRun` `{ syncRunId, takenAt }` when every
+  attempt failed and the run took that run's terms, `fetchedAt` then being when that run fetched them).
 - `GET /api/capabilities` - landscape, storage mode, whether change lists are supported.
 
 `syncRunId` must be an ISO timestamp (URL-encoded or not); `limit` 1-500 (default 100). A `ReportingError` maps to

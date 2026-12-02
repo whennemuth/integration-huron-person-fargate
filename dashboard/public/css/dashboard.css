@@ -601,6 +601,15 @@ code, pre, kbd, samp {
     color: var(--hp-warning);
 }
 
+/* "Terms retried" beside a run's status in a run list: its current terms took more than one attempt */
+.terms-retried-note {
+    margin-left: 0.25rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+    color: var(--hp-warning);
+}
+
 /* Data table: hairline rows, a muted header row, figures right-aligned (.num) */
 .data-table {
     --bs-table-bg: transparent;

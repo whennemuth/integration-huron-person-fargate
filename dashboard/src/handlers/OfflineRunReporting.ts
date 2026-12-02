@@ -48,6 +48,15 @@ type Outcome = 'SUCCEEDED' | 'CHUNKS_FAILED' | 'FAILED' | 'POST_PROCESSING_FAILE
 /** What a failed chunk records: the 2026-11-30 staging failure */
 const TERMS_TIMEOUT = 'Failed to fetch data from Boston University CDM Current Terms Data Source: AxiosError: timeout of 300000ms exceeded';
 
+/** The errors of a run's failed attempts to fetch its current terms, in order (RunReport.termsFetch.failedAttempts) */
+const TERMS_FETCH_ERRORS = [
+  'Failed to fetch data from Boston University CDM Current Terms Data Source: AxiosError: Request failed with status code 503',
+  'Failed to fetch data from Boston University CDM Current Terms Data Source: Error: Unusable current terms response (HTTP 200): '
+    + 'The terms response is a gateway error document: REST API service endpoint returned error result: status code = 502, '
+    + 'reason phrase = Bad Gateway, refer to the error_entity field in the error view document for more details',
+  TERMS_TIMEOUT
+];
+
 /** One run, as the catalog defines it: everything else is derived from this */
 type OfflineRunSpec = {
   syncRunId: string;
@@ -71,6 +80,10 @@ type OfflineRunSpec = {
   startedBy?: StartedBy;
   /** The processor maximum it started with; none for runs from before it was recorded */
   processorScalingCapacity?: ProcessorCapacityRecord;
+  /** How many attempts to fetch its current terms failed before one succeeded (none by default), or in all */
+  termsFailures?: number;
+  /** Every attempt failed, so the run took the terms of the day before's run */
+  termsFromPriorRun?: boolean;
 };
 
 /** A small deterministic hash, so generated values look varied but never change between requests */
@@ -177,11 +190,49 @@ export class OfflineRunCatalog {
         // What its processors reported before it stopped, summed as RunReporting sums it
         progress: sumChunkStatistics(this.chunkStatistics(syncRunId)),
         ...(failed ? {} : this.chunkOutcomes(spec)),
-        ...this.reactivatedCount(syncRunId)
+        ...this.reactivatedCount(syncRunId),
+        ...OfflineRunCatalog.termsFetch(spec)
       };
     }
     const summary = this.summary(spec);
-    return { syncRunId, status: summary.status, summary, ...this.reactivatedCount(syncRunId) };
+    return { syncRunId, status: summary.status, summary, ...this.reactivatedCount(syncRunId), ...OfflineRunCatalog.termsFetch(spec) };
+  }
+
+  /**
+   * RunReport.termsFetch: the run's current terms, fetched a minute in, or after its failed attempts (TERMS_FETCH_ERRORS
+   * in turn) a minute apart. A run whose every attempt failed (termsFromPriorRun) tried for an hour, then took the
+   * terms the day before's run fetched. None for a run whose chunking failed: it failed before they were written.
+   */
+  private static termsFetch(spec: OfflineRunSpec): Pick<RunReport, 'termsFetch'> {
+    if (spec.outcome === 'TERMINAL_ERROR') {
+      return {};
+    }
+    const started = Date.parse(spec.syncRunId);
+    const failures = spec.termsFailures ?? 0;
+    const apart = spec.termsFromPriorRun ? 4 : 1;
+    const failedAttempts = Array.from({ length: failures }, (_, i) => ({
+      attempt: i + 1,
+      at: new Date(started + (i * apart + 1) * MINUTE).toISOString(),
+      error: TERMS_FETCH_ERRORS[i % TERMS_FETCH_ERRORS.length]
+    }));
+    if (spec.termsFromPriorRun) {
+      const priorRun = new Date(started - DAY).toISOString();
+      return {
+        termsFetch: {
+          fetchedAt: new Date(started - DAY + 4 * MINUTE).toISOString(),
+          attempts: failures,
+          failedAttempts,
+          fromPriorRun: { syncRunId: priorRun, takenAt: new Date(started + 61 * MINUTE).toISOString() }
+        }
+      };
+    }
+    return {
+      termsFetch: {
+        fetchedAt: new Date(started + (failures + 1) * MINUTE).toISOString(),
+        attempts: failures + 1,
+        ...(failures > 0 ? { failedAttempts } : {})
+      }
+    };
   }
 
   /**
@@ -430,6 +481,8 @@ export class OfflineRunCatalog {
           added: 0, updated: 1, deactivated: 0, errorsByStatus: {}, durationMinutes: 2,
           startedBy: RunStarter.dashboard(n === 3 ? 'jdoe' : 'asmith')
         };
+      case 4: // Succeeded, but its current terms took four attempts: the terms endpoint failed three times first
+        return { termsFailures: 3 };
       case 5: // Chunking failed, so the run was marked failed and never post-processed
         return { outcome: 'TERMINAL_ERROR', syncPopulation: 'person-full', totalRecords: 0 };
       case 7: // Two chunks failed, and the run was post-processed anyway: their people weren't synced
@@ -439,6 +492,8 @@ export class OfflineRunCatalog {
           dryRun: true, errorsByStatus: {},
           deletion: { status: 'SKIPPED', reason: 'DELETES_DISABLED', message: 'Dry run: deletions are not applied' }
         };
+      case 9: // Every attempt to fetch its current terms failed for an hour, so it took the day before's run's
+        return { termsFailures: 14, termsFromPriorRun: true, durationMinutes: 108 };
       case 11: // The post-processor itself failed
         return {
           outcome: 'POST_PROCESSING_FAILED', syncPopulation: 'person-full', totalRecords: FULL_POPULATION,

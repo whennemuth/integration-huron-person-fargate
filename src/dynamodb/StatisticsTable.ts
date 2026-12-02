@@ -782,8 +782,8 @@ export class StatisticsTable {
   }
 
   /**
-   * How long the current terms fetch claim holds: longer than its winner can spend fetching (12 attempts of up to
-   * 5 minutes each, with pauses between them: src/chunking/RunCurrentTerms.ts), so a slow winner is never doubled,
+   * How long the current terms fetch claim holds: longer than its winner can spend fetching (no attempt starts
+   * after an hour, and one lasts at most its 5-minute timeout: src/chunking/RunCurrentTerms.ts), so a slow winner is never doubled,
    * yet a winner that died doesn't leave the run waiting for good.
    */
   public static readonly CURRENT_TERMS_FETCH_CLAIM_STALE_AFTER_MS = 70 * 60 * 1000;

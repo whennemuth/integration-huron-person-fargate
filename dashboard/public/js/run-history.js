@@ -293,6 +293,46 @@ class RunView {
         this.startedBy = RunView.startedByLabel(first(summary && summary.startedBy, flags.startedBy));
         this.processorTasks = RunView.processorTasksLabel(first(summary && summary.processorScalingCapacity, flags.processorScalingCapacity));
         this.failedAt = first(item.terminalError && item.terminalError.errorTimestamp, flags.runFailureTimestamp);
+        // How the run's current terms were fetched: when, in how many attempts, and the attempts that failed first
+        this.termsFetch = item.termsFetch;
+    }
+
+    /**
+     * The run's terms fetch when it took more than one attempt (the terms endpoint timed out or answered with an error
+     * before it answered with terms), else undefined: { attempts, fetchedAt, failedAttempts }
+     */
+    get termsRetried() {
+        const fetch = this.termsFetch;
+        return fetch && ! fetch.fromPriorRun && Number(fetch.attempts) > 1 ? fetch : undefined;
+    }
+
+    /**
+     * The run's terms fetch when every attempt failed and the run took an earlier run's terms instead, else undefined:
+     * { attempts, fetchedAt (when that run fetched them), failedAttempts, fromPriorRun: { syncRunId } }
+     */
+    get termsFromPriorRun() {
+        const fetch = this.termsFetch;
+        return fetch && fetch.fromPriorRun ? fetch : undefined;
+    }
+
+    /** The terms fetch's failed attempts as note lines: "Attempt 2 failed at <time>: <error>" */
+    get termsFailureLines() {
+        const fetch = this.termsRetried || this.termsFromPriorRun;
+        if ( ! fetch) {
+            return [];
+        }
+        const failures = fetch.failedAttempts || [];
+        const lines = failures.map(failure => `Attempt ${failure.attempt} failed at `
+            + `${RunFormat.dateTime(failure.at, { seconds: true })}: ${failure.error || 'no error recorded'}`);
+        // Every attempt failed when the run took an earlier run's terms; all but the last otherwise
+        const failed = Number(fetch.attempts) - (fetch.fromPriorRun ? 0 : 1);
+        const unlisted = failed - failures.length;
+        if (unlisted > 0) {
+            lines.push(failures.length > 0
+                ? `${RunFormat.number(unlisted)} earlier failed ${unlisted === 1 ? 'attempt isn\'t' : 'attempts aren\'t'} listed.`
+                : 'The failed attempts\' errors weren\'t recorded for this run.');
+        }
+        return lines;
     }
 
     /** "Person U12345678" for a single-person run whose source names the person, else the population */
@@ -927,6 +967,7 @@ class RunListTable {
         } else if (run.soFar && ! phase) {
             soFar = ` <span class="so-far-note" title="${title}">so far</span>`;
         }
+        soFar += RunListTable.termsRetriedHtml(run);
         return `
             <tr data-href="${href}">
                 <td><a class="run-link tabular-nums" href="${href}">${Html.escape(RunFormat.dateTime(run.startedAt))}</a></td>
@@ -941,6 +982,26 @@ class RunListTable {
                 <td class="${figure}">${Html.escape(RunFormat.duration(run.durationMs))}</td>
             </tr>
         `;
+    }
+
+    /**
+     * The marker beside a run's status when its current terms took more than one attempt ("Terms retried"), or when
+     * every attempt failed and it took an earlier run's ("Prior run's terms"), else nothing
+     */
+    static termsRetriedHtml(run) {
+        const prior = run.termsFromPriorRun;
+        const fetch = prior || run.termsRetried;
+        if ( ! fetch) {
+            return '';
+        }
+        const failed = Number(fetch.attempts) - (prior ? 0 : 1);
+        const title = Html.escape(prior
+            ? `Every attempt to fetch the current terms failed (${failed}), so the run used those of the run of `
+                + `${RunFormat.dateTime(prior.fromPriorRun.syncRunId)}. Open the run for the errors.`
+            : `The terms endpoint failed ${failed === 1 ? 'once' : `${failed} times`} before the run `
+                + `got its current terms, on attempt ${fetch.attempts}. Open the run for the errors.`);
+        return ` <span class="terms-retried-note" title="${title}">`
+            + `<i class="fas fa-triangle-exclamation me-1" aria-hidden="true"></i>${prior ? 'Prior run\'s terms' : 'Terms retried'}</span>`;
     }
 
     /** @param onLaunch Called with the first page's launch (a run launched moments ago, not yet listed), or undefined */
@@ -1144,8 +1205,83 @@ class RunDetailView {
         return `<p class="stat-progress">${html.join(' · ')}</p>`;
     }
 
-    /** What went wrong, or why the figures are missing: none for a run that succeeded (also the Overview page's) */
+    /**
+     * What went wrong, or why the figures are missing (none for a run that succeeded), then whether the run's current
+     * terms took more than one attempt, which a run that succeeded shows too (also the Overview page's)
+     */
     static noteHtml(run, now = Date.now()) {
+        return [RunDetailView.statusNote(run, now), RunDetailView.termsNote(run)]
+            .filter(note => note)
+            .map(RunDetailView.noteBoxHtml)
+            .join('');
+    }
+
+    /**
+     * The note for a run whose current terms took more than one attempt (the terms endpoint timed out or answered with
+     * an error first), or whose every attempt failed, so that it took an earlier run's terms. Such a run went on, but
+     * the failures warn that a later run may fail fetching them, and an earlier run's terms may be out of date.
+     */
+    static termsNote(run) {
+        const prior = run.termsFromPriorRun;
+        if (prior) {
+            const fetchedAt = Date.parse(prior.fetchedAt);
+            const started = Date.parse(run.startedAt);
+            const age = Number.isFinite(fetchedAt) && Number.isFinite(started) ? RunDetailView.ageText(started - fetchedAt) : undefined;
+            const fetched = prior.fetchedAt
+                ? `, fetched at ${RunFormat.dateTime(prior.fetchedAt, { seconds: true })}${age ? ` (${age} before this run started)` : ''}`
+                : '';
+            return {
+                tone: 'warning',
+                icon: 'fa-triangle-exclamation',
+                title: 'The run used an earlier run\'s current terms',
+                message: `Every attempt to fetch the current terms failed (${RunFormat.number(prior.attempts)} attempts in an hour), `
+                    + `so the run used those of the run of ${RunFormat.dateTime(prior.fromPriorRun.syncRunId)}${fetched}. `
+                    + 'Its students were mapped by them: if the terms have changed since (a new semester), some students may '
+                    + 'have been mapped as not enrolled. The terms endpoint, or the gateway in front of it, needs looking into.',
+                details: run.termsFailureLines
+            };
+        }
+        const fetch = run.termsRetried;
+        if ( ! fetch) {
+            return undefined;
+        }
+        const failed = Number(fetch.attempts) - 1;
+        const when = fetch.fetchedAt ? ` at ${RunFormat.dateTime(fetch.fetchedAt, { seconds: true })}` : '';
+        return {
+            tone: 'warning',
+            icon: 'fa-triangle-exclamation',
+            title: `Fetching the current terms failed ${failed === 1 ? 'once' : `${RunFormat.number(failed)} times`} before it succeeded`,
+            message: `The run got its current terms on attempt ${fetch.attempts}${when} and went on with them, so its `
+                + 'students were mapped as usual. Failures like these mean the terms endpoint, or the gateway in front of '
+                + 'it, was struggling: a run that can\'t get its terms within an hour uses an earlier run\'s, or fails.',
+            details: run.termsFailureLines
+        };
+    }
+
+    /** How old something is, in days from a day on (3 days), else as a duration (5 h 20 min) */
+    static ageText(ms) {
+        const days = Math.floor(ms / 86400000);
+        return days >= 1 ? `${days} ${days === 1 ? 'day' : 'days'}` : RunFormat.duration(ms);
+    }
+
+    /** One note as a box: its icon, title, message, detail lines and time */
+    static noteBoxHtml(note) {
+        const icon = note.icon || (note.tone === 'danger' ? 'fa-circle-exclamation' : 'fa-hourglass-half');
+        return `
+            <div class="run-note run-note-${note.tone}" role="note">
+                <i class="fas ${icon} run-note-icon" aria-hidden="true"></i>
+                <div>
+                    <p class="run-note-title">${Html.escape(note.title)}</p>
+                    ${note.message ? `<p class="run-note-message">${Html.escape(note.message)}</p>` : ''}
+                    ${(note.details || []).map(line => `<p class="run-note-message run-note-detail">${Html.escape(line)}</p>`).join('')}
+                    ${note.at ? `<p class="run-note-message">At ${Html.escape(RunFormat.dateTime(note.at, { seconds: true }))}</p>` : ''}
+                </div>
+            </div>
+        `;
+    }
+
+    /** What went wrong, or why the figures are missing, as a note: undefined for a run that succeeded */
+    static statusNote(run, now = Date.now()) {
         const deletion = run.deletion || {};
         const diagnosis = run.diagnosis(now);
         let note;
@@ -1183,21 +1319,7 @@ class RunDetailView {
                     : 'It may still be running, or it may have stopped without being marked failed. Its figures appear once post-processing summarizes it. Refresh to check again.'
             };
         }
-        if ( ! note) {
-            return '';
-        }
-        const icon = note.tone === 'danger' ? 'fa-circle-exclamation' : 'fa-hourglass-half';
-        return `
-            <div class="run-note run-note-${note.tone}" role="note">
-                <i class="fas ${icon} run-note-icon" aria-hidden="true"></i>
-                <div>
-                    <p class="run-note-title">${Html.escape(note.title)}</p>
-                    ${note.message ? `<p class="run-note-message">${Html.escape(note.message)}</p>` : ''}
-                    ${(note.details || []).map(line => `<p class="run-note-message run-note-detail">${Html.escape(line)}</p>`).join('')}
-                    ${note.at ? `<p class="run-note-message">At ${Html.escape(RunFormat.dateTime(note.at, { seconds: true }))}</p>` : ''}
-                </div>
-            </div>
-        `;
+        return note;
     }
 
     /** The note for a run that stalled, saying why when its chunk outcomes can tell (RunView.diagnosis()) */

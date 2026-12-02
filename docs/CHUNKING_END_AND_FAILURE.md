@@ -158,12 +158,30 @@ Now each run fetches them once, before any chunk is written (`src/chunking/RunCu
 - Every chunker task, after writing the run's Flags and before the person cache and chunking, runs
   `ensureRunCurrentTerms()`. If the run's terms are already written, it goes on. Otherwise one task wins
   `CURRENT_TERMS_FETCH_CLAIM` and fetches them, with the run's terms endpoint (`Flags.termsEndpoint` for a simulated
-  run): up to 12 attempts (`CURRENT_TERMS_FETCH_ATTEMPTS`), each with the endpoint's configured 5-minute timeout,
-  30 seconds apart, so up to about an hour. It writes them as `CURRENT_TERMS` (statistics table; `_current_terms.json`
-  in the chunk directory in S3 mode). Every other task waits, checking every 15 seconds.
-- If every attempt fails, the task throws and the chunker marks the run failed (TERMINAL_ERROR): without the terms the
-  mapper can't judge anyone's enrollment, so the run fails once, before anything is synced. Waiting tasks see the
-  terminal error and stop.
+  run). It retries for up to an hour (`CURRENT_TERMS_FETCH_BUDGET_MS`: no attempt starts later), each attempt with
+  the endpoint's configured 5-minute timeout. Attempts start a minute, then two, then five minutes apart
+  (`CURRENT_TERMS_ATTEMPT_SPACING_MS`), at least 30 seconds after the last one ended, so a fast failure waits out the
+  hour in about 14 attempts and a timing-out endpoint gets about 11. It writes them as `CURRENT_TERMS` (statistics
+  table; `_current_terms.json` in the chunk directory in S3 mode). Every other task waits, checking every 15 seconds.
+- A response that isn't a usable list of terms is a failed attempt, like a timeout (integration-huron-person's
+  `validateTerms()`, run by `BuCdmCurrentTermsDataSource.fetchRaw()` and again before the terms are written): a
+  gateway error document (`status_code: 'error'`), anything but a list, an empty list, an item without `term`,
+  `academicCareer` and `currentInd`, or no current term (`currentInd: 'Y'`). `fetchRaw()` logs such a body in full on
+  one line. See [History: the 2026-12-02 gateway error stored as the run's terms](#history-the-2026-12-02-gateway-error-stored-as-the-runs-terms).
+- The failed attempts are written with the terms (`failedAttempts`: each one's number, time and error, the latest 20).
+  The dashboard marks a run that needed them "Terms retried" and lists them in a warning note, even when the run
+  succeeded.
+- If every attempt fails, the run takes an earlier run's terms (`src/chunking/metadata/PriorCurrentTerms.ts`,
+  `readPriorCurrentTerms()`): earlier runs are read newest first through `run-list-index` (no table scan), and the
+  first whose recorded terms pass `validateTerms()` and were fetched from the endpoint within the last 7 days
+  (`CURRENT_TERMS_FALLBACK_MAX_AGE_MS`) is taken. It is written as this run's `CURRENT_TERMS` with the failed attempts,
+  keeping its own `fetchedAt`, and `fromPriorRun` names the run that fetched it from the endpoint (followed back
+  through any run that had itself taken it), so a copy of a copy never passes for fresh. The dashboard marks such a run
+  "Prior run's terms", with a warning note naming that run and the terms' age. The age limit is the safeguard: terms
+  from before a semester change would leave no student enrolled, as on 2026-12-02. Older terms are never used.
+- With no earlier run's terms to take (none within 7 days, or the run list unreadable), the task throws and the chunker
+  marks the run failed (TERMINAL_ERROR): without the terms the mapper can't judge anyone's enrollment, so the run fails
+  once, before anything is synced. Waiting tasks see the terminal error and stop.
 - The claim goes stale after 70 minutes, longer than its winner can spend fetching, so a waiting task takes the fetch
   over only from a winner that died. A task gives up waiting after 150 minutes.
 - A chunker task deletes its queue message only when it finishes, and the queue's visibility timeout is 15 minutes, so
@@ -172,5 +190,23 @@ Now each run fetches them once, before any chunk is written (`src/chunking/RunCu
 - The processors read the run's terms (`readRunTermsDataSource()`) and hand them to the mapper as
   `HuronPersonIntegration`'s `termsDataSource`, so they never call the terms endpoint. A run without them (started
   before this, or a local run) still fetches them per chunk.
+  Recorded terms that fail `validateTerms()` are logged and ignored the same way, so that chunk's fallback fetch
+  either gets good terms or fails the chunk.
 - `RunActivity` gives a run 90 minutes to produce its first chunk (`FIRST_CHUNK_GRACE_MS`, was 60) before calling it
   stalled, so a run still waiting for its terms isn't taken for a stalled one.
+
+### History: the 2026-12-02 gateway error stored as the run's terms
+
+The first scheduled staging run after the terms were fetched once per run (`2026-12-02T10:00:24.072Z`) updated about
+36,000 students as affiliates and skipped about 32,500 more than usual as "Student-only with no current term
+enrollment". Its terms fetch had returned in 18 seconds with HTTP 200, but the body was the source gateway's own error
+document for a 502 Bad Gateway (`status_code: "error"`, a `reason`, a Java `stacktrace`). `fetchRaw()` then wrapped
+any body that wasn't a list into a list of one, so the chunker stored the error document as the run's one term, and
+every processor used it. With no `currentInd: 'Y'` term, `OrgMapper` found no student enrolled: students with
+another role were mapped by it, and student-only people were skipped (none were deactivated).
+
+The flaw was old: before, each processor fetched the terms for its own chunk, so such a response would have
+mis-mapped one chunk; fetching once per run made it the whole run's. The fix validates the response
+(`validateTerms()`), retries a bad one like a timeout, and spends the retries by time rather than by count, since a
+fast failure would have used up 12 attempts in about 10 minutes. The next run with good terms reverses the updates: those
+people's stored hashes come from the wrong mapping, so the right one differs from them.

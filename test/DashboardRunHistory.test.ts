@@ -597,7 +597,7 @@ describe.each([false, true])('run-history.js (minified: %s)', minified => {
     it('says a run failed fetching its current terms when that is its terminal error', () => {
       const termsFailure = new RunView({
         syncRunId: '2026-11-06T02:00:00.000Z', status: 'FAILED',
-        terminalError: { errorMessage: "Could not fetch the run's current terms in 12 attempts (last: timeout of 300000ms exceeded)" }
+        terminalError: { errorMessage: "Could not fetch the run's current terms in 60 minutes and 11 attempt(s) (last: timeout of 300000ms exceeded)" }
       });
       const sourceFailure = new RunView({
         syncRunId: '2026-11-06T02:00:00.000Z', status: 'FAILED',
@@ -611,6 +611,95 @@ describe.each([false, true])('run-history.js (minified: %s)', minified => {
       const many = Array.from({ length: 25 }, (_, n) => ({ chunkId: String(n).padStart(4, '0'), error: 'terms timeout' }));
       const lines = run({ chunkOutcomes: { completed: 0, failed: 25, failures: many } }).failedChunkLines;
       expect(lines).toEqual([`terms timeout (chunks ${many.slice(0, 20).map(({ chunkId }) => chunkId).join(', ')} and 5 more)`]);
+    });
+  });
+
+  describe('a run whose current terms took more than one attempt', () => {
+    const failedAttempts = [
+      { attempt: 1, at: '2026-12-02T10:04:43.000Z', error: 'AxiosError: Request failed with status code 503' },
+      { attempt: 2, at: '2026-12-02T10:05:43.000Z', error: 'The terms response is a gateway error document: status code = 502' }
+    ];
+    const succeeded = (termsFetch: any) => new RunView({
+      syncRunId: '2026-12-02T10:00:24.072Z', status: 'SUCCEEDED', summary: { results: {} }, termsFetch
+    });
+    const retried = succeeded({ fetchedAt: '2026-12-02T10:07:43.000Z', attempts: 3, failedAttempts });
+
+    it('is marked beside its status in the run list, saying how many times the endpoint failed', () => {
+      const row = RunListTable.rowHtml(retried);
+      expect(row).toContain('terms-retried-note');
+      expect(row).toContain('Terms retried');
+      expect(row).toContain('failed 2 times before the run got its current terms, on attempt 3');
+    });
+
+    it('has a warning note listing each failed attempt, even though the run succeeded', () => {
+      const note = RunDetailView.noteHtml(retried);
+      expect(note).toContain('run-note-warning');
+      expect(note).toContain('fa-triangle-exclamation');
+      expect(note).toContain('Fetching the current terms failed 2 times before it succeeded');
+      expect(note).toContain('on attempt 3');
+      expect(retried.termsFailureLines).toEqual([
+        `Attempt 1 failed at ${RunFormat.dateTime('2026-12-02T10:04:43.000Z', { seconds: true })}: AxiosError: Request failed with status code 503`,
+        `Attempt 2 failed at ${RunFormat.dateTime('2026-12-02T10:05:43.000Z', { seconds: true })}: The terms response is a gateway error document: status code = 502`
+      ]);
+      expect(note).toContain(Html.escape(retried.termsFailureLines[1]));
+    });
+
+    it('comes after the note on what else went wrong', () => {
+      const chunksFailed = new RunView({
+        syncRunId: '2026-12-02T10:00:24.072Z', status: 'CHUNKS_FAILED', summary: { results: {}, chunksFailed: 1, chunkCount: 5 },
+        termsFetch: { attempts: 2, failedAttempts: [failedAttempts[0]] }
+      });
+      const note = RunDetailView.noteHtml(chunksFailed);
+      expect(note.indexOf('1 of 5 chunk failed')).toBeGreaterThan(-1);
+      expect(note.indexOf('Fetching the current terms failed once')).toBeGreaterThan(note.indexOf('1 of 5 chunk failed'));
+    });
+
+    it("says so when the failed attempts' errors weren't recorded", () => {
+      expect(succeeded({ attempts: 7 }).termsFailureLines).toEqual(["The failed attempts' errors weren't recorded for this run."]);
+      expect(succeeded({ attempts: 4, failedAttempts: [failedAttempts[1]] }).termsFailureLines[1]).toBe("2 earlier failed attempts aren't listed.");
+    });
+
+    describe("when every attempt failed and the run took an earlier run's terms", () => {
+      const fromPrior = succeeded({
+        fetchedAt: '2026-12-01T10:04:46.381Z', attempts: 2, failedAttempts,
+        fromPriorRun: { syncRunId: '2026-12-01T10:00:24.072Z', takenAt: '2026-12-02T11:01:00.000Z' }
+      });
+
+      it("is marked \"Prior run's terms\" rather than \"Terms retried\"", () => {
+        const row = RunListTable.rowHtml(fromPrior);
+        expect(row).toContain("Prior run's terms</span>");
+        expect(row).not.toContain('Terms retried');
+        expect(row).toContain('Every attempt to fetch the current terms failed (2)');
+        expect(fromPrior.termsRetried).toBeUndefined();
+      });
+
+      it('has a note naming the run whose terms it used, how old they were, and every failed attempt', () => {
+        const note = RunDetailView.noteHtml(fromPrior);
+        expect(note).toContain('run-note-warning');
+        expect(note).toContain('The run used an earlier run&#39;s current terms');
+        expect(note).toContain(Html.escape(`the run of ${RunFormat.dateTime('2026-12-01T10:00:24.072Z')}`));
+        expect(note).toContain('(23 h 56 min before this run started)');
+        expect(note).toContain('2 attempts in an hour');
+        expect(fromPrior.termsFailureLines).toHaveLength(2);
+      });
+
+      it('says when failed attempts went unlisted, counting every attempt as failed', () => {
+        const run = succeeded({ attempts: 14, failedAttempts, fromPriorRun: { syncRunId: '2026-12-01T10:00:24.072Z' } });
+        expect(run.termsFailureLines[2]).toBe("12 earlier failed attempts aren't listed.");
+      });
+
+      it('gives the age in days from a day on', () => {
+        expect(RunDetailView.ageText(3 * 86400000 + 3600000)).toBe('3 days');
+        expect(RunDetailView.ageText(86400000)).toBe('1 day');
+        expect(RunDetailView.ageText(5 * 3600000)).toBe('5 h 00 min');
+      });
+    });
+
+    it('is not marked when the first attempt succeeded, or the run has no terms record', () => {
+      for (const run of [succeeded({ attempts: 1, fetchedAt: '2026-12-02T10:04:46.381Z' }), succeeded(undefined)]) {
+        expect(RunListTable.rowHtml(run)).not.toContain('Terms retried');
+        expect(RunDetailView.noteHtml(run)).toBe('');
+      }
     });
   });
 

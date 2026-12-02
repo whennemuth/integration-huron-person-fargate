@@ -122,6 +122,16 @@ the run reporting routes ([API.md](API.md#run-reporting)). Its classes each do o
   - Why: a run whose post-processing would never come read "It may still be running" (2026-11-30 staging run).
 - **Failed chunks** (`RunView.failedChunkLines`): from the summary's `failedChunks` or the report's
   `chunkOutcomes.failures`, one note line per distinct error naming its chunks (at most 5 errors and 20 chunks each).
+- **Terms retried** (`RunView.termsRetried`, from the report's `termsFetch`): a run whose current terms took more than
+  one attempt (the terms endpoint timed out or answered with an error first) is marked "Terms retried" (amber) beside
+  its status in the run list, and its page and Overview show a warning note, "Fetching the current terms failed N
+  times before it succeeded", listing each failed attempt's time and error (`RunView.termsFailureLines`), after any
+  note on the run's status. A run that succeeded shows it too: the failures warn that a later run may fail fetching
+  its terms. A run whose every attempt failed and that took an earlier run's terms (`RunView.termsFromPriorRun`) is
+  marked "Prior run's terms" instead, and its note, "The run used an earlier run's current terms", names that run,
+  when its terms were fetched and how long before this run started, and warns that students may have been mapped as
+  not enrolled if the terms have changed since. A run whose terms never came has no such record; its terminal error
+  says why.
 - **An unfinished run's figures** (`soFar`) are marked wherever they show. In the list its Added, Updated,
   Deactivated, Errors and Duration are muted (`td.so-far`), with its percent done beside its phase (none while fetching
   or post-processing, or "so far" without chunk figures; Records come from the metadata and aren't marked). Its tiles

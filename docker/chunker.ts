@@ -441,8 +441,9 @@ export async function main() {
     });
 
     // The run's current terms, fetched once for every processor: the task that wins the claim fetches them (up to
-    // an hour of retries), every other task waits. Before any chunk is written, so no processor goes without them;
-    // a failure here fails the run (the catch below marks it). The message is kept hidden from other tasks meanwhile.
+    // an hour of retries, then an earlier run's terms), every other task waits. Before any chunk is written, so no
+    // processor goes without them; a failure here fails the run (the catch below marks it). The message is kept hidden
+    // from other tasks meanwhile.
     const stopVisibilityHeartbeat = chunkerQueue.keepMessageVisible(chunker.getMessage());
     try {
       const termsConfig = applyTermsEndpoint(await getConfig(), termsEndpoint);
