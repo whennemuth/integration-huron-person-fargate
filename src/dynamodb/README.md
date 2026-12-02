@@ -158,7 +158,9 @@ Tracks integration run statistics, error events, and sync run metadata.
   chunker tasks via `claimCurrentTermsFetch()` (`src/chunking/RunCurrentTerms.ts`): the winner fetches the run's
   current terms. Stale after 70 minutes (`CURRENT_TERMS_FETCH_CLAIM_STALE_AFTER_MS`), when a waiting task takes over.
   Used in both storage modes.
-- SK: "CURRENT_TERMS": terms (the terms endpoint's records), fetchedAt, attempts, fetchedBy. Written once by the
+- SK: "CURRENT_TERMS": terms (the terms endpoint's records), fetchedAt, attempts, fetchedBy, and failedAttempts (the
+  attempts that failed first, `{ attempt, at, error }`, at most the latest 20; absent if the first succeeded or for
+  runs before 2026-12-02). Written once by the
   claim's winner (`writeCurrentTerms()`), read by every chunker task before chunking and by every processor
   (`readCurrentTerms()`) in DynamoDB mode; S3 mode keeps the same in `_current_terms.json` in the chunk directory.
 

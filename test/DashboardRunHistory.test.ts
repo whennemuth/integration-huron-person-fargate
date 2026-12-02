@@ -614,6 +614,59 @@ describe.each([false, true])('run-history.js (minified: %s)', minified => {
     });
   });
 
+  describe('a run whose current terms took more than one attempt', () => {
+    const failedAttempts = [
+      { attempt: 1, at: '2026-12-02T10:04:43.000Z', error: 'AxiosError: Request failed with status code 503' },
+      { attempt: 2, at: '2026-12-02T10:05:43.000Z', error: 'The terms response is a gateway error document: status code = 502' }
+    ];
+    const succeeded = (termsFetch: any) => new RunView({
+      syncRunId: '2026-12-02T10:00:24.072Z', status: 'SUCCEEDED', summary: { results: {} }, termsFetch
+    });
+    const retried = succeeded({ fetchedAt: '2026-12-02T10:07:43.000Z', attempts: 3, failedAttempts });
+
+    it('is marked beside its status in the run list, saying how many times the endpoint failed', () => {
+      const row = RunListTable.rowHtml(retried);
+      expect(row).toContain('terms-retried-note');
+      expect(row).toContain('Terms retried');
+      expect(row).toContain('failed 2 times before the run got its current terms, on attempt 3');
+    });
+
+    it('has a warning note listing each failed attempt, even though the run succeeded', () => {
+      const note = RunDetailView.noteHtml(retried);
+      expect(note).toContain('run-note-warning');
+      expect(note).toContain('fa-triangle-exclamation');
+      expect(note).toContain('Fetching the current terms failed 2 times before it succeeded');
+      expect(note).toContain('on attempt 3');
+      expect(retried.termsFailureLines).toEqual([
+        `Attempt 1 failed at ${RunFormat.dateTime('2026-12-02T10:04:43.000Z', { seconds: true })}: AxiosError: Request failed with status code 503`,
+        `Attempt 2 failed at ${RunFormat.dateTime('2026-12-02T10:05:43.000Z', { seconds: true })}: The terms response is a gateway error document: status code = 502`
+      ]);
+      expect(note).toContain(Html.escape(retried.termsFailureLines[1]));
+    });
+
+    it('comes after the note on what else went wrong', () => {
+      const chunksFailed = new RunView({
+        syncRunId: '2026-12-02T10:00:24.072Z', status: 'CHUNKS_FAILED', summary: { results: {}, chunksFailed: 1, chunkCount: 5 },
+        termsFetch: { attempts: 2, failedAttempts: [failedAttempts[0]] }
+      });
+      const note = RunDetailView.noteHtml(chunksFailed);
+      expect(note.indexOf('1 of 5 chunk failed')).toBeGreaterThan(-1);
+      expect(note.indexOf('Fetching the current terms failed once')).toBeGreaterThan(note.indexOf('1 of 5 chunk failed'));
+    });
+
+    it("says so when the failed attempts' errors weren't recorded", () => {
+      expect(succeeded({ attempts: 7 }).termsFailureLines).toEqual(["The failed attempts' errors weren't recorded for this run."]);
+      expect(succeeded({ attempts: 4, failedAttempts: [failedAttempts[1]] }).termsFailureLines[1]).toBe("2 earlier failed attempts aren't listed.");
+    });
+
+    it('is not marked when the first attempt succeeded, or the run has no terms record', () => {
+      for (const run of [succeeded({ attempts: 1, fetchedAt: '2026-12-02T10:04:46.381Z' }), succeeded(undefined)]) {
+        expect(RunListTable.rowHtml(run)).not.toContain('Terms retried');
+        expect(RunDetailView.noteHtml(run)).toBe('');
+      }
+    });
+  });
+
   describe('who started a run', () => {
     it('names the signed-in user, the schedule or the Runner, from the summary or else the flags', () => {
       expect(RunView.startedByLabel({ by: 'dashboard', principal: 'jdoe' })).toBe('jdoe');

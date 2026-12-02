@@ -92,5 +92,7 @@ can't disagree), plus the latest chunk's end time.
 keeps no per-person change record per run). A run without a summary, in DynamoDB mode, also gets its chunk outcomes
 (`chunkOutcomes`, from its CHUNK_STATUS records) and its post-processor trigger (`postProcessorTrigger`, from
 POST_PROCESSOR_TRIGGER_CLAIM and METADATA's `postProcessorTriggeredAt`), which tell a run that won't finish
-(`RunActivity`'s `stopped`) from one that may. Page cursors are base64url `LastEvaluatedKey`s, rejected unless their key
+(`RunActivity`'s `stopped`) from one that may. Every report, summarized or not, carries how the run's current terms
+were fetched (`termsFetch`: `fetchedAt`, `attempts` and `failedAttempts`, from CURRENT_TERMS, or `_current_terms.json`
+in S3 mode), so the dashboard can show a run that got its terms only after the terms endpoint failed. Page cursors are base64url `LastEvaluatedKey`s, rejected unless their key
 attributes match the requested run (and change type).

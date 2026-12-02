@@ -17,7 +17,7 @@
  */
 import { DataSource } from 'integration-core';
 import { Config, loggableError, validateTerms } from 'integration-huron-person';
-import { Flags, IMetadataStorage, RunCurrentTerms } from './metadata/IMetadataStorage';
+import { Flags, IMetadataStorage, RunCurrentTerms, TermsFetchFailure } from './metadata/IMetadataStorage';
 
 /** How long the claim's winner keeps trying the terms endpoint: no attempt starts after this */
 export const CURRENT_TERMS_FETCH_BUDGET_MS = 60 * 60_000;
@@ -32,6 +32,12 @@ export const CURRENT_TERMS_ATTEMPT_SPACING_MS = [60_000, 120_000, 300_000];
 
 /** The least pause after a failed attempt, however long it took */
 export const CURRENT_TERMS_MIN_RETRY_PAUSE_MS = 30_000;
+
+/** How many failed attempts the run's terms record keeps (the latest): more than an hour's attempts */
+export const MAX_RECORDED_TERMS_FAILURES = 20;
+
+/** How much of a failed attempt's error message the run's terms record keeps */
+export const MAX_TERMS_FAILURE_ERROR_CHARS = 500;
 
 /** How often a task that lost the claim checks whether the terms have arrived */
 export const CURRENT_TERMS_POLL_MS = 15_000;
@@ -106,7 +112,8 @@ export const ensureRunCurrentTerms = async (params: EnsureRunCurrentTermsParams)
  * Fetch the terms and write them for the run, retrying until an attempt returns a usable list of terms
  * (validateTerms()) or the budget is spent: no attempt starts more than budgetMs after the first. Attempts start
  * attemptSpacingMs apart (its last value repeating), with at least minRetryPauseMs between the end of one and the start
- * of the next. Throws when no attempt succeeds.
+ * of the next. The attempts that failed are written with the terms (failedAttempts), so the dashboard can show a run
+ * that got its terms only after failures. Throws when no attempt succeeds.
  */
 const fetchAndWrite = async (params: EnsureRunCurrentTermsParams): Promise<RunCurrentTerms> => {
   const {
@@ -116,6 +123,7 @@ const fetchAndWrite = async (params: EnsureRunCurrentTermsParams): Promise<RunCu
   const started = now();
   let attempt = 0;
   let lastError: unknown;
+  const failedAttempts: TermsFetchFailure[] = [];
   while (true) {
     attempt++;
     const attemptStarted = now();
@@ -124,13 +132,16 @@ const fetchAndWrite = async (params: EnsureRunCurrentTermsParams): Promise<RunCu
       // fetchRaw() validates what it returns; validating here too keeps that true of any fetchTerms
       const terms = validateTerms(await fetchTerms());
       const currentTerms: RunCurrentTerms = {
-        terms, fetchedAt: new Date().toISOString(), attempts: attempt, ...(claimedBy ? { fetchedBy: claimedBy } : {})
+        terms, fetchedAt: new Date().toISOString(), attempts: attempt, ...(claimedBy ? { fetchedBy: claimedBy } : {}),
+        ...(failedAttempts.length > 0 ? { failedAttempts: failedAttempts.slice(-MAX_RECORDED_TERMS_FAILURES) } : {})
       };
       await store.writeCurrentTerms(currentTerms);
       console.log(`✓ The run's current terms written: ${terms.length} term(s), on attempt ${attempt}`);
       return currentTerms;
     } catch (error) {
       lastError = error;
+      const message = error instanceof Error ? error.message : String(error);
+      failedAttempts.push({ attempt, at: new Date(now()).toISOString(), error: message.slice(0, MAX_TERMS_FAILURE_ERROR_CHARS) });
       const spacing = attemptSpacingMs[Math.min(attempt, attemptSpacingMs.length) - 1] ?? 0;
       const pause = Math.max(minRetryPauseMs, attemptStarted + spacing - now());
       const retry = now() + pause - started <= budgetMs;

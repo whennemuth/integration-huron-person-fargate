@@ -166,7 +166,8 @@ Now each run fetches them once, before any chunk is written (`src/chunking/RunCu
   `validateTerms()`, run by `BuCdmCurrentTermsDataSource.fetchRaw()` and again before the terms are written): a
   gateway error document (`status_code: 'error'`), anything but a list, an empty list, an item without `term`,
   `academicCareer` and `currentInd`, or no current term (`currentInd: 'Y'`). `fetchRaw()` logs such a body in full on
-  one line. See [History: the 2026-12-02 gateway error stored as the run's terms](#history-the-2026-12-02-gateway-error-stored-as-the-runs-terms). It writes them as `CURRENT_TERMS` (statistics table; `_current_terms.json`
+  one line. The failed attempts are written with the terms (`failedAttempts`), and the dashboard marks a run that
+  needed them ("Terms retried") and lists them. See [History: the 2026-12-02 gateway error stored as the run's terms](#history-the-2026-12-02-gateway-error-stored-as-the-runs-terms). It writes them as `CURRENT_TERMS` (statistics table; `_current_terms.json`
   in the chunk directory in S3 mode). Every other task waits, checking every 15 seconds.
 - If every attempt fails, the task throws and the chunker marks the run failed (TERMINAL_ERROR): without the terms the
   mapper can't judge anyone's enrollment, so the run fails once, before anything is synced. Waiting tasks see the

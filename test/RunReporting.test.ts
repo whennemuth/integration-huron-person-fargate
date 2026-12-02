@@ -20,6 +20,7 @@ describe('RunReporting', () => {
     getFailedChunks: jest.fn(async (_syncRunId: string, statuses: any[] = []) => statuses
       .filter(item => item.status === 'FAILED').map(item => ({ chunkId: item.chunkId, error: item.error }))),
     readPostProcessorTriggerClaim: jest.fn().mockResolvedValue(undefined),
+    readCurrentTerms: jest.fn().mockResolvedValue(undefined),
     getRunErrorsPage: jest.fn().mockResolvedValue({ items: [] })
   });
   const historyTable = () => ({
@@ -159,6 +160,56 @@ describe('RunReporting', () => {
       expect(await r.getRunReport(syncRunId)).toEqual({
         syncRunId, status: 'FAILED', metadata: { chunkDirectory }, flags: { bulkReset: false }, terminalError: { errorMessage: 'boom' },
         progress: sumChunkStatistics([]), chunkOutcomes: { completed: 0, failed: 0, failures: [] }, reactivated: 0
+      });
+    });
+
+    describe("how the run's current terms were fetched", () => {
+      const failedAttempts = [
+        { attempt: 1, at: '2026-12-02T10:04:43.000Z', error: 'timeout of 300000ms exceeded' },
+        { attempt: 2, at: '2026-12-02T10:10:01.000Z', error: 'The terms response is a gateway error document: status code = 502' }
+      ];
+      const currentTerms = { terms: [{ term: '2268' }], fetchedAt: '2026-12-02T10:15:30.000Z', attempts: 3, fetchedBy: 'msg-1', failedAttempts };
+
+      it("reports a summarized run's attempts and failures, without the terms (DynamoDB mode)", async () => {
+        const { reporting: r, stats } = reporting('dynamodb');
+        stats.readRunSummary.mockResolvedValue({ syncRunId, status: 'SUCCEEDED' });
+        stats.readCurrentTerms.mockResolvedValue(currentTerms);
+
+        const report = await r.getRunReport(syncRunId);
+
+        expect(stats.readCurrentTerms).toHaveBeenCalledWith(syncRunId);
+        expect(report?.termsFetch).toEqual({ fetchedAt: '2026-12-02T10:15:30.000Z', attempts: 3, failedAttempts });
+      });
+
+      it("reports an unsummarized run's too", async () => {
+        const { reporting: r, stats } = reporting('dynamodb');
+        stats.readMetadata.mockResolvedValue({ chunkDirectory });
+        stats.readCurrentTerms.mockResolvedValue({ ...currentTerms, attempts: 1, failedAttempts: undefined });
+
+        expect((await r.getRunReport(syncRunId))?.termsFetch).toEqual({ fetchedAt: '2026-12-02T10:15:30.000Z', attempts: 1 });
+      });
+
+      it('reads them from the chunk directory in S3 mode', async () => {
+        const readCurrentTerms = jest.fn().mockResolvedValue(currentTerms);
+        (MetadataForS3 as unknown as jest.Mock).mockImplementation(() => ({ readCurrentTerms }));
+        const { reporting: r, stats } = reporting('s3');
+        stats.readRunSummary.mockResolvedValue({ syncRunId, status: 'SUCCEEDED' });
+        stats.readMetadata.mockResolvedValue({ chunkDirectory });
+
+        expect((await r.getRunReport(syncRunId))?.termsFetch).toMatchObject({ attempts: 3, failedAttempts });
+        expect(readCurrentTerms).toHaveBeenCalledWith({ bucketName: 'bucket', chunkDirectory, region: 'us-east-2' });
+      });
+
+      it('leaves them out for a run without them, or when they cannot be read', async () => {
+        const warn = jest.spyOn(console, 'warn').mockImplementation();
+        const { reporting: r, stats } = reporting('dynamodb');
+        stats.readRunSummary.mockResolvedValue({ syncRunId, status: 'SUCCEEDED' });
+        expect(await r.getRunReport(syncRunId)).not.toHaveProperty('termsFetch');
+
+        stats.readCurrentTerms.mockRejectedValue(new Error('throttled'));
+        expect(await r.getRunReport(syncRunId)).toMatchObject({ status: 'SUCCEEDED' });
+        expect(warn).toHaveBeenCalled();
+        warn.mockRestore();
       });
     });
 

@@ -3,7 +3,8 @@
  * the claim, with retries, waited for by every other task, and read by the processors.
  */
 import {
-  CURRENT_TERMS_FETCH_BUDGET_MS, CURRENT_TERMS_MIN_RETRY_PAUSE_MS, ensureRunCurrentTerms, readRunTermsDataSource, RunCurrentTermsStore, runTermsDataSource
+  CURRENT_TERMS_FETCH_BUDGET_MS, CURRENT_TERMS_MIN_RETRY_PAUSE_MS, ensureRunCurrentTerms, MAX_RECORDED_TERMS_FAILURES,
+  MAX_TERMS_FAILURE_ERROR_CHARS, readRunTermsDataSource, RunCurrentTermsStore, runTermsDataSource
 } from '../src/chunking/RunCurrentTerms';
 import { RunCurrentTerms } from '../src/chunking/metadata/IMetadataStorage';
 
@@ -95,6 +96,45 @@ describe('ensureRunCurrentTerms', () => {
     expect(result).toMatchObject({ terms, attempts: 4 });
     expect(s.writeCurrentTerms).toHaveBeenCalledTimes(1);
     expect(s.writeCurrentTerms).toHaveBeenCalledWith(result);
+  });
+
+  it('records the attempts that failed with the terms, for the dashboard', async () => {
+    const s = store();
+    const { fetchTerms, now } = clocked(18_000, async () => {
+      if (fetchTerms.mock.calls.length === 1) throw new Error('Failed to fetch data: AxiosError: Request failed with status code 503');
+      if (fetchTerms.mock.calls.length === 2) return gatewayError;
+      return terms;
+    });
+
+    const result = await ensureRunCurrentTerms({ store: s, fetchTerms, sleep, now });
+
+    expect(result.attempts).toBe(3);
+    expect(result.failedAttempts).toEqual([
+      { attempt: 1, at: new Date(18_000).toISOString(), error: 'Failed to fetch data: AxiosError: Request failed with status code 503' },
+      { attempt: 2, at: new Date(78_000).toISOString(), error: expect.stringContaining('gateway error document') }
+    ]);
+    expect(s.writeCurrentTerms).toHaveBeenCalledWith(result);
+  });
+
+  it('records no failed attempts when the first one succeeds', async () => {
+    const result = await ensureRunCurrentTerms({ store: store(), fetchTerms: jest.fn().mockResolvedValue(terms), sleep });
+    expect(result).not.toHaveProperty('failedAttempts');
+  });
+
+  it(`keeps the latest ${MAX_RECORDED_TERMS_FAILURES} failed attempts, each error cut short`, async () => {
+    const s = store();
+    const long = 'x'.repeat(MAX_TERMS_FAILURE_ERROR_CHARS * 2);
+    const { fetchTerms, now } = clocked(1_000, async () => {
+      if (fetchTerms.mock.calls.length <= 25) throw new Error(long);
+      return terms;
+    });
+
+    const result = await ensureRunCurrentTerms({ store: s, fetchTerms, sleep, now, attemptSpacingMs: [1_000], minRetryPauseMs: 1_000 });
+
+    expect(result.attempts).toBe(26);
+    expect(result.failedAttempts).toHaveLength(MAX_RECORDED_TERMS_FAILURES);
+    expect(result.failedAttempts![0].attempt).toBe(6);
+    expect(result.failedAttempts![0].error).toHaveLength(MAX_TERMS_FAILURE_ERROR_CHARS);
   });
 
   it('spaces fast failures a minute, two, then five minutes apart, and gives up after the hour', async () => {

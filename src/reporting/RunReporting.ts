@@ -1,7 +1,7 @@
 import { PersonHistoryChangeType } from 'integration-core';
 import { Config, loggableError } from 'integration-huron-person';
 import { MetadataForS3 } from '../chunking/metadata/MetadataForS3';
-import { Flags, TerminalError } from '../chunking/metadata/IMetadataStorage';
+import { Flags, TerminalError, TermsFetchFailure } from '../chunking/metadata/IMetadataStorage';
 import { PersonHistoryRecord, PersonHistoryTable } from '../dynamodb/PersonHistoryTable';
 import {
   ChunkTotals, FailedChunk, RunIdPage, RunSummary, RunSummaryStatus, StatisticsTable, summarizeFailedChunks, sumChunkStatistics
@@ -59,6 +59,18 @@ export type PostProcessorTrigger = {
 };
 
 /**
+ * How a run's current terms were fetched (its CURRENT_TERMS record, without the terms): when, in how many attempts,
+ * and the attempts that failed before one succeeded (failedAttempts, recorded since 2026-12-02). A run that took more
+ * than one attempt got its terms only after the terms endpoint failed, which the dashboard shows. A run whose fetch
+ * never succeeded has none: its terminal error says why.
+ */
+export type TermsFetch = {
+  fetchedAt?: string;
+  attempts?: number;
+  failedAttempts?: TermsFetchFailure[];
+};
+
+/**
  * A run's report: the post-processor's RUN_SUMMARY when it exists, otherwise what can be read from
  * the run's METADATA, FLAGS and terminal error - FAILED if the run was marked failed, else INCOMPLETE
  * (still running, or stopped without being marked failed) - with its progress so far.
@@ -82,6 +94,8 @@ export type RunReport = {
    * updates, so show none.
    */
   reactivated?: number;
+  /** How the run's current terms were fetched, summarized or not (absent for a run without them, or if unreadable) */
+  termsFetch?: TermsFetch;
 };
 
 export type { RunIdPage };
@@ -197,7 +211,8 @@ export class RunReporting {
   public getRunReport = async (syncRunId: string): Promise<RunReport | undefined> => {
     const summary = await this.statisticsTable.readRunSummary(syncRunId);
     if (summary) {
-      return { syncRunId, status: summary.status, summary, ...await this.reactivatedCount(syncRunId) };
+      const [reactivated, termsFetch] = await Promise.all([this.reactivatedCount(syncRunId), this.termsFetch(syncRunId)]);
+      return { syncRunId, status: summary.status, summary, ...reactivated, ...termsFetch };
     }
 
     const metadata = await this.statisticsTable.readMetadata(syncRunId);
@@ -212,8 +227,45 @@ export class RunReporting {
       syncRunId, status: terminalError ? 'FAILED' : 'INCOMPLETE', metadata, flags, terminalError,
       progress: sumChunkStatistics(chunks),
       ...await this.chunkOutcomesAndTrigger(syncRunId, metadata),
-      ...await this.reactivatedCount(syncRunId)
+      ...await this.reactivatedCount(syncRunId),
+      ...await this.termsFetch(syncRunId, metadata?.chunkDirectory)
     };
+  }
+
+  /**
+   * How the run's current terms were fetched (RunReport.termsFetch): from the statistics table in DynamoDB mode, from
+   * the run's chunk directory in S3 mode (found in METADATA when not given). Nothing for a run without them, or when
+   * they can't be read, so a report without them still shows the run.
+   */
+  private termsFetch = async (syncRunId: string, chunkDirectory?: string): Promise<{ termsFetch?: TermsFetch }> => {
+    try {
+      let currentTerms: Record<string, any> | undefined;
+      if (this.isDynamoDbMode) {
+        currentTerms = await this.statisticsTable.readCurrentTerms(syncRunId);
+      } else {
+        const { chunksBucket: bucketName, statisticsTableName, region } = this.params;
+        const directory = chunkDirectory ?? (await this.statisticsTable.readMetadata(syncRunId))?.chunkDirectory;
+        if (!directory || !bucketName) {
+          return {};
+        }
+        const metadataStorage = new MetadataForS3({ config: {} as Config, statisticsTableName });
+        currentTerms = await metadataStorage.readCurrentTerms({ bucketName, chunkDirectory: directory, region });
+      }
+      if (!currentTerms) {
+        return {};
+      }
+      const { fetchedAt, attempts, failedAttempts } = currentTerms;
+      return {
+        termsFetch: {
+          ...(fetchedAt ? { fetchedAt: String(fetchedAt) } : {}),
+          ...(Number.isFinite(Number(attempts)) ? { attempts: Number(attempts) } : {}),
+          ...(Array.isArray(failedAttempts) && failedAttempts.length > 0 ? { failedAttempts } : {})
+        }
+      };
+    } catch (error) {
+      console.warn(`Could not read how run ${syncRunId}'s current terms were fetched:`, loggableError(error));
+      return {};
+    }
   }
 
   /**

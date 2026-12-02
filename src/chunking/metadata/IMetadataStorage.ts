@@ -196,6 +196,21 @@ export type RunCurrentTerms = {
   attempts: number;
   /** The chunker task that fetched them (its queue message id) */
   fetchedBy?: string;
+  /**
+   * The attempts that failed before one succeeded, oldest first (at most MAX_RECORDED_TERMS_FAILURES, the latest),
+   * for the dashboard: a run that got its terms only after retrying shows it. Absent when the first attempt succeeded,
+   * and for runs fetched before 2026-12-02, which recorded only how many attempts it took.
+   */
+  failedAttempts?: TermsFetchFailure[];
+};
+
+/** One failed attempt to fetch a run's current terms */
+export type TermsFetchFailure = {
+  attempt: number;
+  /** When it failed */
+  at: string;
+  /** Its error message, cut to MAX_TERMS_FAILURE_ERROR_CHARS */
+  error: string;
 };
 
 /** Where a run's current terms are kept: its chunk directory (S3 mode), or its syncRunId derived from it (DynamoDB) */
