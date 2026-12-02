@@ -1,6 +1,6 @@
 import { Config } from 'integration-huron-person';
 import { SyncPopulation } from '../../../docker/chunkTypes';
-import { IMetadataStorage, MarkRunFailedParams, ReadMetadataParams, RecordRunFailureParams, RunCurrentTerms, WriteFlagsParams, WriteMetadataParams } from './IMetadataStorage';
+import { IMetadataStorage, MarkRunFailedParams, PriorRunCurrentTerms, ReadMetadataParams, RecordRunFailureParams, RunCurrentTerms, WriteFlagsParams, WriteMetadataParams } from './IMetadataStorage';
 import { MetadataFactory } from './MetadataFactory';
 import type { PreviousStateSource } from '../PreviousStateSource';
 
@@ -146,6 +146,12 @@ export class MetadataBroker {
   public async readCurrentTerms(): Promise<RunCurrentTerms | undefined> {
     const { bucketName, chunkDirectory, region } = this;
     return this.metadata.readCurrentTerms({ bucketName, chunkDirectory, region });
+  }
+
+  /** The most recent earlier run's usable current terms, fetched within maxAgeMs, or undefined (a failed fetch's fallback) */
+  public async readPriorCurrentTerms(maxAgeMs: number): Promise<PriorRunCurrentTerms | undefined> {
+    const { bucketName, chunkDirectory, region } = this;
+    return this.metadata.readPriorCurrentTerms({ bucketName, chunkDirectory, region, maxAgeMs });
   }
 
   /**

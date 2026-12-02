@@ -8,6 +8,8 @@ import {
   ClaimSingleRequestFetchParams,
   ClaimCurrentTermsFetchParams,
   CurrentTermsParams,
+  PriorRunCurrentTerms,
+  ReadPriorCurrentTermsParams,
   RunCurrentTerms,
   WriteCurrentTermsParams,
   Flags,
@@ -21,6 +23,7 @@ import {
   WriteMetadataParams
 } from './IMetadataStorage';
 import { StandardMetadataUtils, validateMetadata } from './MetadataUtils';
+import { findPriorCurrentTerms } from './PriorCurrentTerms';
 
 /**
  * DynamoDB-based metadata management implementation.
@@ -397,6 +400,17 @@ export class MetadataForDynamoDb implements IMetadataStorage {
   public async readCurrentTerms(params: CurrentTermsParams): Promise<RunCurrentTerms | undefined> {
     const syncRunId = this.metadataUtils.extractSyncRunId(params.chunkDirectory);
     return await this.statisticsTable.readCurrentTerms(syncRunId) as RunCurrentTerms | undefined;
+  }
+
+  /** The most recent earlier run's usable current terms within maxAgeMs (their CURRENT_TERMS), or undefined */
+  public async readPriorCurrentTerms(params: ReadPriorCurrentTermsParams): Promise<PriorRunCurrentTerms | undefined> {
+    const { statisticsTable } = this;
+    return findPriorCurrentTerms({
+      syncRunId: this.metadataUtils.extractSyncRunId(params.chunkDirectory),
+      maxAgeMs: params.maxAgeMs,
+      listRuns: page => statisticsTable.getRunIdsPage(page),
+      readRunCurrentTerms: async syncRunId => await statisticsTable.readCurrentTerms(syncRunId) as RunCurrentTerms | undefined
+    });
   }
 
   public async claimSingleRequestFetch(params: ClaimSingleRequestFetchParams): Promise<boolean> {

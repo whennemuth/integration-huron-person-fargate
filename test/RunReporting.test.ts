@@ -189,6 +189,17 @@ describe('RunReporting', () => {
         expect((await r.getRunReport(syncRunId))?.termsFetch).toEqual({ fetchedAt: '2026-12-02T10:15:30.000Z', attempts: 1 });
       });
 
+      it("reports an earlier run's terms taken when every attempt failed", async () => {
+        const { reporting: r, stats } = reporting('dynamodb');
+        stats.readRunSummary.mockResolvedValue({ syncRunId, status: 'SUCCEEDED' });
+        const fromPriorRun = { syncRunId: '2026-12-01T10:00:00.000Z', takenAt: '2026-12-02T11:01:00.000Z' };
+        stats.readCurrentTerms.mockResolvedValue({ ...currentTerms, attempts: 14, fetchedAt: '2026-12-01T10:04:00.000Z', fromPriorRun });
+
+        expect((await r.getRunReport(syncRunId))?.termsFetch).toEqual({
+          fetchedAt: '2026-12-01T10:04:00.000Z', attempts: 14, failedAttempts, fromPriorRun
+        });
+      });
+
       it('reads them from the chunk directory in S3 mode', async () => {
         const readCurrentTerms = jest.fn().mockResolvedValue(currentTerms);
         (MetadataForS3 as unknown as jest.Mock).mockImplementation(() => ({ readCurrentTerms }));

@@ -303,19 +303,30 @@ class RunView {
      */
     get termsRetried() {
         const fetch = this.termsFetch;
-        return fetch && Number(fetch.attempts) > 1 ? fetch : undefined;
+        return fetch && ! fetch.fromPriorRun && Number(fetch.attempts) > 1 ? fetch : undefined;
+    }
+
+    /**
+     * The run's terms fetch when every attempt failed and the run took an earlier run's terms instead, else undefined:
+     * { attempts, fetchedAt (when that run fetched them), failedAttempts, fromPriorRun: { syncRunId } }
+     */
+    get termsFromPriorRun() {
+        const fetch = this.termsFetch;
+        return fetch && fetch.fromPriorRun ? fetch : undefined;
     }
 
     /** The terms fetch's failed attempts as note lines: "Attempt 2 failed at <time>: <error>" */
     get termsFailureLines() {
-        const fetch = this.termsRetried;
+        const fetch = this.termsRetried || this.termsFromPriorRun;
         if ( ! fetch) {
             return [];
         }
         const failures = fetch.failedAttempts || [];
         const lines = failures.map(failure => `Attempt ${failure.attempt} failed at `
             + `${RunFormat.dateTime(failure.at, { seconds: true })}: ${failure.error || 'no error recorded'}`);
-        const unlisted = Number(fetch.attempts) - 1 - failures.length;
+        // Every attempt failed when the run took an earlier run's terms; all but the last otherwise
+        const failed = Number(fetch.attempts) - (fetch.fromPriorRun ? 0 : 1);
+        const unlisted = failed - failures.length;
         if (unlisted > 0) {
             lines.push(failures.length > 0
                 ? `${RunFormat.number(unlisted)} earlier failed ${unlisted === 1 ? 'attempt isn\'t' : 'attempts aren\'t'} listed.`
@@ -973,17 +984,24 @@ class RunListTable {
         `;
     }
 
-    /** The marker beside a run's status when its current terms took more than one attempt, else nothing */
+    /**
+     * The marker beside a run's status when its current terms took more than one attempt ("Terms retried"), or when
+     * every attempt failed and it took an earlier run's ("Prior run's terms"), else nothing
+     */
     static termsRetriedHtml(run) {
-        const fetch = run.termsRetried;
+        const prior = run.termsFromPriorRun;
+        const fetch = prior || run.termsRetried;
         if ( ! fetch) {
             return '';
         }
-        const failed = Number(fetch.attempts) - 1;
-        const title = Html.escape(`The terms endpoint failed ${failed === 1 ? 'once' : `${failed} times`} before the run `
-            + `got its current terms, on attempt ${fetch.attempts}. Open the run for the errors.`);
+        const failed = Number(fetch.attempts) - (prior ? 0 : 1);
+        const title = Html.escape(prior
+            ? `Every attempt to fetch the current terms failed (${failed}), so the run used those of the run of `
+                + `${RunFormat.dateTime(prior.fromPriorRun.syncRunId)}. Open the run for the errors.`
+            : `The terms endpoint failed ${failed === 1 ? 'once' : `${failed} times`} before the run `
+                + `got its current terms, on attempt ${fetch.attempts}. Open the run for the errors.`);
         return ` <span class="terms-retried-note" title="${title}">`
-            + '<i class="fas fa-triangle-exclamation me-1" aria-hidden="true"></i>Terms retried</span>';
+            + `<i class="fas fa-triangle-exclamation me-1" aria-hidden="true"></i>${prior ? 'Prior run\'s terms' : 'Terms retried'}</span>`;
     }
 
     /** @param onLaunch Called with the first page's launch (a run launched moments ago, not yet listed), or undefined */
@@ -1199,10 +1217,30 @@ class RunDetailView {
     }
 
     /**
-     * The note for a run whose current terms took more than one attempt: the terms endpoint timed out or answered with
-     * an error first. The run went on, but repeated failures warn that a later run may fail fetching them.
+     * The note for a run whose current terms took more than one attempt (the terms endpoint timed out or answered with
+     * an error first), or whose every attempt failed, so that it took an earlier run's terms. Such a run went on, but
+     * the failures warn that a later run may fail fetching them, and an earlier run's terms may be out of date.
      */
     static termsNote(run) {
+        const prior = run.termsFromPriorRun;
+        if (prior) {
+            const fetchedAt = Date.parse(prior.fetchedAt);
+            const started = Date.parse(run.startedAt);
+            const age = Number.isFinite(fetchedAt) && Number.isFinite(started) ? RunDetailView.ageText(started - fetchedAt) : undefined;
+            const fetched = prior.fetchedAt
+                ? `, fetched at ${RunFormat.dateTime(prior.fetchedAt, { seconds: true })}${age ? ` (${age} before this run started)` : ''}`
+                : '';
+            return {
+                tone: 'warning',
+                icon: 'fa-triangle-exclamation',
+                title: 'The run used an earlier run\'s current terms',
+                message: `Every attempt to fetch the current terms failed (${RunFormat.number(prior.attempts)} attempts in an hour), `
+                    + `so the run used those of the run of ${RunFormat.dateTime(prior.fromPriorRun.syncRunId)}${fetched}. `
+                    + 'Its students were mapped by them: if the terms have changed since (a new semester), some students may '
+                    + 'have been mapped as not enrolled. The terms endpoint, or the gateway in front of it, needs looking into.',
+                details: run.termsFailureLines
+            };
+        }
         const fetch = run.termsRetried;
         if ( ! fetch) {
             return undefined;
@@ -1215,9 +1253,15 @@ class RunDetailView {
             title: `Fetching the current terms failed ${failed === 1 ? 'once' : `${RunFormat.number(failed)} times`} before it succeeded`,
             message: `The run got its current terms on attempt ${fetch.attempts}${when} and went on with them, so its `
                 + 'students were mapped as usual. Failures like these mean the terms endpoint, or the gateway in front of '
-                + 'it, was struggling: a run that can\'t get its terms within an hour fails.',
+                + 'it, was struggling: a run that can\'t get its terms within an hour uses an earlier run\'s, or fails.',
             details: run.termsFailureLines
         };
+    }
+
+    /** How old something is, in days from a day on (3 days), else as a duration (5 h 20 min) */
+    static ageText(ms) {
+        const days = Math.floor(ms / 86400000);
+        return days >= 1 ? `${days} ${days === 1 ? 'day' : 'days'}` : RunFormat.duration(ms);
     }
 
     /** One note as a box: its icon, title, message, detail lines and time */

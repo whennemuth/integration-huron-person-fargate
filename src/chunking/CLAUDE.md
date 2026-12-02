@@ -32,7 +32,8 @@ the processor maximum, a mock reset, the counter reset and a parallel start, in 
   next task (`sendNextChunkingMessage()`, which re-forwards the run's fields); the offset and chunk-ordinal counter
   names; `keepMessageVisible()`, the heartbeat that keeps a task's message hidden while it waits.
 - `RunCurrentTerms.ts`: the run's current terms, fetched once per run (`ensureRunCurrentTerms()`: one task wins
-  `CURRENT_TERMS_FETCH_CLAIM` and fetches them, retrying for up to an hour; the rest wait), read by the processors
+  `CURRENT_TERMS_FETCH_CLAIM` and fetches them, retrying for up to an hour, then falling back to an earlier run's; the
+  rest wait), read by the processors
   (`readRunTermsDataSource()`); `applyTermsEndpoint()`, a simulated run's terms endpoint.
 - `fetch/ChunkFromAPI.ts` (harness `CHUNK_FROM_API`): a chunker task's work against the source API (`TaskParameters`
   from the queue message, `runChunking()`), and `findMissingChunkOrdinals()`.
@@ -63,7 +64,9 @@ writes and status checks, including the run's running `totalRecords`), `ChunkFil
 ## Rules and pitfalls
 
 - **No chunk before its run's terms**: every chunker task runs `ensureRunCurrentTerms()` after writing Flags and before
-  chunking, so the processors never fetch the terms themselves. A terms failure fails the run (TERMINAL_ERROR).
+  chunking, so the processors never fetch the terms themselves. If the fetch fails for its hour, the run takes an
+  earlier run's terms fetched within 7 days (`metadata/PriorCurrentTerms.ts`); without them it fails (TERMINAL_ERROR).
+  Never widen that age limit casually: terms from before a semester change leave no student enrolled.
 - **A chunker task deletes its message only when it finishes**, and the queue's visibility timeout is 15 minutes: wrap
   anything that can take longer before chunking in `keepMessageVisible()`, or the message goes to another task.
 - **A per-run value travels the messages**: `ApiChunkerEvent` -> queue message -> `TaskParameters` ->

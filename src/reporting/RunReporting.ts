@@ -61,13 +61,15 @@ export type PostProcessorTrigger = {
 /**
  * How a run's current terms were fetched (its CURRENT_TERMS record, without the terms): when, in how many attempts,
  * and the attempts that failed before one succeeded (failedAttempts, recorded since 2026-12-02). A run that took more
- * than one attempt got its terms only after the terms endpoint failed, which the dashboard shows. A run whose fetch
- * never succeeded has none: its terminal error says why.
+ * than one attempt got its terms only after the terms endpoint failed, which the dashboard shows. One whose every
+ * attempt failed took an earlier run's terms (fromPriorRun: the run that fetched them, fetchedAt being when), or, with
+ * none to take, has no terms at all: its terminal error says why.
  */
 export type TermsFetch = {
   fetchedAt?: string;
   attempts?: number;
   failedAttempts?: TermsFetchFailure[];
+  fromPriorRun?: { syncRunId: string; takenAt?: string };
 };
 
 /**
@@ -254,12 +256,13 @@ export class RunReporting {
       if (!currentTerms) {
         return {};
       }
-      const { fetchedAt, attempts, failedAttempts } = currentTerms;
+      const { fetchedAt, attempts, failedAttempts, fromPriorRun } = currentTerms;
       return {
         termsFetch: {
           ...(fetchedAt ? { fetchedAt: String(fetchedAt) } : {}),
           ...(Number.isFinite(Number(attempts)) ? { attempts: Number(attempts) } : {}),
-          ...(Array.isArray(failedAttempts) && failedAttempts.length > 0 ? { failedAttempts } : {})
+          ...(Array.isArray(failedAttempts) && failedAttempts.length > 0 ? { failedAttempts } : {}),
+          ...(fromPriorRun?.syncRunId ? { fromPriorRun } : {})
         }
       };
     } catch (error) {

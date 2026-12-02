@@ -659,6 +659,42 @@ describe.each([false, true])('run-history.js (minified: %s)', minified => {
       expect(succeeded({ attempts: 4, failedAttempts: [failedAttempts[1]] }).termsFailureLines[1]).toBe("2 earlier failed attempts aren't listed.");
     });
 
+    describe("when every attempt failed and the run took an earlier run's terms", () => {
+      const fromPrior = succeeded({
+        fetchedAt: '2026-12-01T10:04:46.381Z', attempts: 2, failedAttempts,
+        fromPriorRun: { syncRunId: '2026-12-01T10:00:24.072Z', takenAt: '2026-12-02T11:01:00.000Z' }
+      });
+
+      it("is marked \"Prior run's terms\" rather than \"Terms retried\"", () => {
+        const row = RunListTable.rowHtml(fromPrior);
+        expect(row).toContain("Prior run's terms</span>");
+        expect(row).not.toContain('Terms retried');
+        expect(row).toContain('Every attempt to fetch the current terms failed (2)');
+        expect(fromPrior.termsRetried).toBeUndefined();
+      });
+
+      it('has a note naming the run whose terms it used, how old they were, and every failed attempt', () => {
+        const note = RunDetailView.noteHtml(fromPrior);
+        expect(note).toContain('run-note-warning');
+        expect(note).toContain('The run used an earlier run&#39;s current terms');
+        expect(note).toContain(Html.escape(`the run of ${RunFormat.dateTime('2026-12-01T10:00:24.072Z')}`));
+        expect(note).toContain('(23 h 56 min before this run started)');
+        expect(note).toContain('2 attempts in an hour');
+        expect(fromPrior.termsFailureLines).toHaveLength(2);
+      });
+
+      it('says when failed attempts went unlisted, counting every attempt as failed', () => {
+        const run = succeeded({ attempts: 14, failedAttempts, fromPriorRun: { syncRunId: '2026-12-01T10:00:24.072Z' } });
+        expect(run.termsFailureLines[2]).toBe("12 earlier failed attempts aren't listed.");
+      });
+
+      it('gives the age in days from a day on', () => {
+        expect(RunDetailView.ageText(3 * 86400000 + 3600000)).toBe('3 days');
+        expect(RunDetailView.ageText(86400000)).toBe('1 day');
+        expect(RunDetailView.ageText(5 * 3600000)).toBe('5 h 00 min');
+      });
+    });
+
     it('is not marked when the first attempt succeeded, or the run has no terms record', () => {
       for (const run of [succeeded({ attempts: 1, fetchedAt: '2026-12-02T10:04:46.381Z' }), succeeded(undefined)]) {
         expect(RunListTable.rowHtml(run)).not.toContain('Terms retried');

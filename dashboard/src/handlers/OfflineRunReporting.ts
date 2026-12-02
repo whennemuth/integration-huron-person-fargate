@@ -80,8 +80,10 @@ type OfflineRunSpec = {
   startedBy?: StartedBy;
   /** The processor maximum it started with; none for runs from before it was recorded */
   processorScalingCapacity?: ProcessorCapacityRecord;
-  /** How many attempts to fetch its current terms failed before one succeeded (none by default) */
+  /** How many attempts to fetch its current terms failed before one succeeded (none by default), or in all */
   termsFailures?: number;
+  /** Every attempt failed, so the run took the terms of the day before's run */
+  termsFromPriorRun?: boolean;
 };
 
 /** A small deterministic hash, so generated values look varied but never change between requests */
@@ -198,7 +200,8 @@ export class OfflineRunCatalog {
 
   /**
    * RunReport.termsFetch: the run's current terms, fetched a minute in, or after its failed attempts (TERMS_FETCH_ERRORS
-   * in turn) a minute apart. None for a run whose chunking failed: it failed before they were written.
+   * in turn) a minute apart. A run whose every attempt failed (termsFromPriorRun) tried for an hour, then took the
+   * terms the day before's run fetched. None for a run whose chunking failed: it failed before they were written.
    */
   private static termsFetch(spec: OfflineRunSpec): Pick<RunReport, 'termsFetch'> {
     if (spec.outcome === 'TERMINAL_ERROR') {
@@ -206,11 +209,23 @@ export class OfflineRunCatalog {
     }
     const started = Date.parse(spec.syncRunId);
     const failures = spec.termsFailures ?? 0;
+    const apart = spec.termsFromPriorRun ? 4 : 1;
     const failedAttempts = Array.from({ length: failures }, (_, i) => ({
       attempt: i + 1,
-      at: new Date(started + (i + 1) * MINUTE).toISOString(),
+      at: new Date(started + (i * apart + 1) * MINUTE).toISOString(),
       error: TERMS_FETCH_ERRORS[i % TERMS_FETCH_ERRORS.length]
     }));
+    if (spec.termsFromPriorRun) {
+      const priorRun = new Date(started - DAY).toISOString();
+      return {
+        termsFetch: {
+          fetchedAt: new Date(started - DAY + 4 * MINUTE).toISOString(),
+          attempts: failures,
+          failedAttempts,
+          fromPriorRun: { syncRunId: priorRun, takenAt: new Date(started + 61 * MINUTE).toISOString() }
+        }
+      };
+    }
     return {
       termsFetch: {
         fetchedAt: new Date(started + (failures + 1) * MINUTE).toISOString(),
@@ -477,6 +492,8 @@ export class OfflineRunCatalog {
           dryRun: true, errorsByStatus: {},
           deletion: { status: 'SKIPPED', reason: 'DELETES_DISABLED', message: 'Dry run: deletions are not applied' }
         };
+      case 9: // Every attempt to fetch its current terms failed for an hour, so it took the day before's run's
+        return { termsFailures: 14, termsFromPriorRun: true, durationMinutes: 108 };
       case 11: // The post-processor itself failed
         return {
           outcome: 'POST_PROCESSING_FAILED', syncPopulation: 'person-full', totalRecords: FULL_POPULATION,

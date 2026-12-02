@@ -9,7 +9,9 @@
  * writing the run's Flags and before chunking. The task that wins the run's CURRENT_TERMS_FETCH_CLAIM fetches them,
  * retrying for up to CURRENT_TERMS_FETCH_BUDGET_MS, and writes them (CURRENT_TERMS); every other task waits for them.
  * So no chunk is written before its run's terms, and the processors read them (runTermsDataSource()) instead of
- * fetching. If no attempt succeeds, the run fails: without the terms the mapper can't judge anyone's enrollment.
+ * fetching. If no attempt succeeds, the run takes the terms of the most recent earlier run that has usable ones,
+ * fetched from the endpoint within CURRENT_TERMS_FALLBACK_MAX_AGE_MS (readPriorCurrentTerms(), recorded as
+ * fromPriorRun); with none, the run fails: without the terms the mapper can't judge anyone's enrollment.
  *
  * A response that isn't a usable list of terms (validateTerms()) is a failed attempt, like a timeout. On 2026-12-02
  * staging's terms endpoint returned the gateway's error document with HTTP 200; it was stored as the run's one "term",
@@ -17,7 +19,7 @@
  */
 import { DataSource } from 'integration-core';
 import { Config, loggableError, validateTerms } from 'integration-huron-person';
-import { Flags, IMetadataStorage, RunCurrentTerms, TermsFetchFailure } from './metadata/IMetadataStorage';
+import { Flags, IMetadataStorage, PriorRunCurrentTerms, RunCurrentTerms, TermsFetchFailure } from './metadata/IMetadataStorage';
 
 /** How long the claim's winner keeps trying the terms endpoint: no attempt starts after this */
 export const CURRENT_TERMS_FETCH_BUDGET_MS = 60 * 60_000;
@@ -39,6 +41,12 @@ export const MAX_RECORDED_TERMS_FAILURES = 20;
 /** How much of a failed attempt's error message the run's terms record keeps */
 export const MAX_TERMS_FAILURE_ERROR_CHARS = 500;
 
+/**
+ * How old a prior run's terms may be (since they were fetched from the endpoint) for a run whose own fetch failed to
+ * take them instead. Older terms may predate a semester change, which would leave no student enrolled.
+ */
+export const CURRENT_TERMS_FALLBACK_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+
 /** How often a task that lost the claim checks whether the terms have arrived */
 export const CURRENT_TERMS_POLL_MS = 15_000;
 
@@ -54,6 +62,7 @@ export type RunCurrentTermsStore = {
   writeCurrentTerms(currentTerms: RunCurrentTerms): Promise<void>;
   claimCurrentTermsFetch(claimedBy?: string): Promise<boolean>;
   isTerminalErrorEncountered(): Promise<boolean>;
+  readPriorCurrentTerms(maxAgeMs: number): Promise<PriorRunCurrentTerms | undefined>;
 };
 
 export type EnsureRunCurrentTermsParams = {
@@ -65,6 +74,7 @@ export type EnsureRunCurrentTermsParams = {
   budgetMs?: number;
   attemptSpacingMs?: number[];
   minRetryPauseMs?: number;
+  fallbackMaxAgeMs?: number;
   pollMs?: number;
   maxWaitMs?: number;
   sleep?: (ms: number) => Promise<void>;
@@ -75,7 +85,8 @@ const realSleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolv
 
 /**
  * The run's current terms: already written, fetched by this task (if it wins the claim), or waited for (if another task
- * holds it). Throws when every attempt to fetch them fails, when the run is marked failed meanwhile, or after waiting
+ * holds it), or an earlier run's when every attempt to fetch them fails. Throws when every attempt fails and no earlier
+ * run's terms will do, when the run is marked failed meanwhile, or after waiting
  * maxWaitMs: the chunker then marks the run failed (docker/chunker.ts), so no chunk is written without its terms.
  */
 export const ensureRunCurrentTerms = async (params: EnsureRunCurrentTermsParams): Promise<RunCurrentTerms> => {
@@ -113,7 +124,8 @@ export const ensureRunCurrentTerms = async (params: EnsureRunCurrentTermsParams)
  * (validateTerms()) or the budget is spent: no attempt starts more than budgetMs after the first. Attempts start
  * attemptSpacingMs apart (its last value repeating), with at least minRetryPauseMs between the end of one and the start
  * of the next. The attempts that failed are written with the terms (failedAttempts), so the dashboard can show a run
- * that got its terms only after failures. Throws when no attempt succeeds.
+ * that got its terms only after failures. When no attempt succeeds, takes an earlier run's terms (takePriorRunTerms()),
+ * and throws only when there are none.
  */
 const fetchAndWrite = async (params: EnsureRunCurrentTermsParams): Promise<RunCurrentTerms> => {
   const {
@@ -155,7 +167,46 @@ const fetchAndWrite = async (params: EnsureRunCurrentTermsParams): Promise<RunCu
   }
   const reason = lastError instanceof Error ? lastError.message : String(lastError);
   const minutes = Math.round((now() - started) / 60_000);
-  throw new Error(`Could not fetch the run's current terms in ${minutes} minutes and ${attempt} attempt(s) (last: ${reason})`);
+  const failure = `Could not fetch the run's current terms in ${minutes} minutes and ${attempt} attempt(s) (last: ${reason})`;
+  const fallback = await takePriorRunTerms(params, { attempts: attempt, failedAttempts, failure });
+  if (fallback) {
+    return fallback;
+  }
+  throw new Error(`${failure}, and no earlier run has usable terms fetched within the last ` +
+    `${Math.round((params.fallbackMaxAgeMs ?? CURRENT_TERMS_FALLBACK_MAX_AGE_MS) / 86_400_000)} days`);
+};
+
+/**
+ * The fallback for a run whose own fetch failed: the terms of the most recent earlier run that has usable ones fetched
+ * within fallbackMaxAgeMs, written as this run's with the failed attempts and fromPriorRun (naming the run that fetched
+ * them from the endpoint, through any run that had itself taken them), or undefined when there are none or they can't
+ * be looked up. They keep their own fetchedAt, so they never pass for fresher than they are.
+ */
+const takePriorRunTerms = async (
+  params: EnsureRunCurrentTermsParams,
+  ownFetch: { attempts: number; failedAttempts: TermsFetchFailure[]; failure: string }
+): Promise<RunCurrentTerms | undefined> => {
+  const { store, claimedBy, fallbackMaxAgeMs = CURRENT_TERMS_FALLBACK_MAX_AGE_MS, now = Date.now } = params;
+  let prior: PriorRunCurrentTerms | undefined;
+  try {
+    prior = await store.readPriorCurrentTerms(fallbackMaxAgeMs);
+  } catch (error) {
+    console.error("✗ Could not look for an earlier run's current terms:", loggableError(error));
+    return undefined;
+  }
+  if (!prior) {
+    return undefined;
+  }
+  const { syncRunId, currentTerms: { terms, fetchedAt, fromPriorRun } } = prior;
+  const currentTerms: RunCurrentTerms = {
+    terms, fetchedAt, attempts: ownFetch.attempts, ...(claimedBy ? { fetchedBy: claimedBy } : {}),
+    failedAttempts: ownFetch.failedAttempts.slice(-MAX_RECORDED_TERMS_FAILURES),
+    fromPriorRun: { syncRunId: fromPriorRun?.syncRunId ?? syncRunId, takenAt: new Date(now()).toISOString() }
+  };
+  await store.writeCurrentTerms(currentTerms);
+  console.warn(`⚠ ${ownFetch.failure}. Using the current terms of run ${currentTerms.fromPriorRun!.syncRunId} instead: ` +
+    `${terms.length} term(s), fetched from the endpoint at ${fetchedAt}`);
+  return currentTerms;
 };
 
 /**

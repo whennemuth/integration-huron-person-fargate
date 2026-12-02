@@ -191,11 +191,18 @@ export type ClaimCurrentTermsFetchParams = ClaimProcessorBoostParams;
  */
 export type RunCurrentTerms = {
   terms: Record<string, any>[];
+  /** When the terms were fetched from the endpoint: for terms taken from a prior run, when that run fetched them */
   fetchedAt: string;
-  /** How many attempts the fetch took */
+  /** How many attempts the fetch took (with fromPriorRun: how many were made, all of which failed) */
   attempts: number;
-  /** The chunker task that fetched them (its queue message id) */
+  /** The chunker task that fetched them, or took them from a prior run (its queue message id) */
   fetchedBy?: string;
+  /**
+   * Set when every attempt failed for the whole fetch budget and the run took the terms of a prior run instead
+   * (src/chunking/metadata/PriorCurrentTerms.ts): the run that fetched them from the endpoint (followed back through any
+   * run that had itself taken them from another), and when they were taken
+   */
+  fromPriorRun?: { syncRunId: string; takenAt: string };
   /**
    * The attempts that failed before one succeeded, oldest first (at most MAX_RECORDED_TERMS_FAILURES, the latest),
    * for the dashboard: a run that got its terms only after retrying shows it. Absent when the first attempt succeeded,
@@ -203,6 +210,12 @@ export type RunCurrentTerms = {
    */
   failedAttempts?: TermsFetchFailure[];
 };
+
+/** A prior run's current terms, and the run whose record they were read from */
+export type PriorRunCurrentTerms = { syncRunId: string; currentTerms: RunCurrentTerms };
+
+/** Where to look for a prior run's current terms: the run looking (its chunk directory), and how old they may be */
+export type ReadPriorCurrentTermsParams = CurrentTermsParams & { maxAgeMs: number };
 
 /** One failed attempt to fetch a run's current terms */
 export type TermsFetchFailure = {
@@ -390,6 +403,12 @@ export interface IMetadataStorage {
 
   /** The run's current terms, or undefined if they haven't been fetched (or the run predates them) */
   readCurrentTerms(params: CurrentTermsParams): Promise<RunCurrentTerms | undefined>;
+
+  /**
+   * The most recent earlier run's usable current terms, fetched from the endpoint within maxAgeMs, or undefined: a
+   * run's fallback when its own fetch fails (findPriorCurrentTerms(), over the statistics table's run-list-index)
+   */
+  readPriorCurrentTerms(params: ReadPriorCurrentTermsParams): Promise<PriorRunCurrentTerms | undefined>;
 
   /**
    * Atomically add this task's own chunkCount/totalRecords contribution to the run's METADATA
