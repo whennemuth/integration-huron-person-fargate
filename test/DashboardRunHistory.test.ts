@@ -597,7 +597,7 @@ describe.each([false, true])('run-history.js (minified: %s)', minified => {
     it('says a run failed fetching its current terms when that is its terminal error', () => {
       const termsFailure = new RunView({
         syncRunId: '2026-11-06T02:00:00.000Z', status: 'FAILED',
-        terminalError: { errorMessage: "Could not fetch the run's current terms in 12 attempts (last: timeout of 300000ms exceeded)" }
+        terminalError: { errorMessage: "Could not fetch the run's current terms in 60 minutes and 11 attempt(s) (last: timeout of 300000ms exceeded)" }
       });
       const sourceFailure = new RunView({
         syncRunId: '2026-11-06T02:00:00.000Z', status: 'FAILED',

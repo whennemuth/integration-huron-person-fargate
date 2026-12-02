@@ -6,21 +6,32 @@
  * from the terms endpoint failed chunks by the handful (staging, 2026-11-30: five chunks timed out after 5 minutes).
  *
  * Now the run fetches them once, before any chunk exists: every chunker task calls ensureRunCurrentTerms() after
- * writing the run's Flags and before chunking. The task that wins the run's CURRENT_TERMS_FETCH_CLAIM fetches them
- * (up to CURRENT_TERMS_FETCH_ATTEMPTS attempts, each with the terms endpoint's configured timeout) and writes them
- * (CURRENT_TERMS); every other task waits for them. So no chunk is written before its run's terms, and the processors
- * read them (runTermsDataSource()) instead of fetching. If every attempt fails, the run fails: without the terms the
- * mapper can't judge anyone's enrollment, and every chunk would fail anyway.
+ * writing the run's Flags and before chunking. The task that wins the run's CURRENT_TERMS_FETCH_CLAIM fetches them,
+ * retrying for up to CURRENT_TERMS_FETCH_BUDGET_MS, and writes them (CURRENT_TERMS); every other task waits for them.
+ * So no chunk is written before its run's terms, and the processors read them (runTermsDataSource()) instead of
+ * fetching. If no attempt succeeds, the run fails: without the terms the mapper can't judge anyone's enrollment.
+ *
+ * A response that isn't a usable list of terms (validateTerms()) is a failed attempt, like a timeout. On 2026-12-02
+ * staging's terms endpoint returned the gateway's error document with HTTP 200; it was stored as the run's one "term",
+ * no student had a current semester, and tens of thousands of students were updated as affiliates or skipped.
  */
 import { DataSource } from 'integration-core';
-import { Config, loggableError } from 'integration-huron-person';
+import { Config, loggableError, validateTerms } from 'integration-huron-person';
 import { Flags, IMetadataStorage, RunCurrentTerms } from './metadata/IMetadataStorage';
 
-/** How many times the claim's winner tries the terms endpoint: with its 5-minute timeout, up to an hour */
-export const CURRENT_TERMS_FETCH_ATTEMPTS = 12;
+/** How long the claim's winner keeps trying the terms endpoint: no attempt starts after this */
+export const CURRENT_TERMS_FETCH_BUDGET_MS = 60 * 60_000;
 
-/** The pause between attempts, so a fast failure (a 503) doesn't use every attempt in a moment */
-export const CURRENT_TERMS_RETRY_PAUSE_MS = 30_000;
+/**
+ * How far apart attempts start: the second a minute after the first, the third two minutes after that, then every five
+ * minutes. So a fast failure (a 503, or a gateway error document in 18 seconds) waits out the hour in about 14 attempts
+ * rather than hammering the endpoint, while an attempt that times out after 5 minutes is already past its spacing and
+ * gets only the minimum pause (about 11 attempts in the hour).
+ */
+export const CURRENT_TERMS_ATTEMPT_SPACING_MS = [60_000, 120_000, 300_000];
+
+/** The least pause after a failed attempt, however long it took */
+export const CURRENT_TERMS_MIN_RETRY_PAUSE_MS = 30_000;
 
 /** How often a task that lost the claim checks whether the terms have arrived */
 export const CURRENT_TERMS_POLL_MS = 15_000;
@@ -42,11 +53,12 @@ export type RunCurrentTermsStore = {
 export type EnsureRunCurrentTermsParams = {
   store: RunCurrentTermsStore;
   /** Fetches the terms from the terms endpoint (BuCdmCurrentTermsDataSource.fetchRaw(), with the run's endpoint) */
-  fetchTerms: () => Promise<Record<string, any>[]>;
+  fetchTerms: () => Promise<unknown>;
   /** Identifies this chunker task (its queue message id), recorded with the claim and the terms */
   claimedBy?: string;
-  attempts?: number;
-  retryPauseMs?: number;
+  budgetMs?: number;
+  attemptSpacingMs?: number[];
+  minRetryPauseMs?: number;
   pollMs?: number;
   maxWaitMs?: number;
   sleep?: (ms: number) => Promise<void>;
@@ -90,17 +102,27 @@ export const ensureRunCurrentTerms = async (params: EnsureRunCurrentTermsParams)
   }
 };
 
-/** Fetch the terms (with retries) and write them for the run; throws when every attempt fails */
+/**
+ * Fetch the terms and write them for the run, retrying until an attempt returns a usable list of terms
+ * (validateTerms()) or the budget is spent: no attempt starts more than budgetMs after the first. Attempts start
+ * attemptSpacingMs apart (its last value repeating), with at least minRetryPauseMs between the end of one and the start
+ * of the next. Throws when no attempt succeeds.
+ */
 const fetchAndWrite = async (params: EnsureRunCurrentTermsParams): Promise<RunCurrentTerms> => {
-  const { store, fetchTerms, claimedBy, attempts = CURRENT_TERMS_FETCH_ATTEMPTS, retryPauseMs = CURRENT_TERMS_RETRY_PAUSE_MS, sleep = realSleep } = params;
+  const {
+    store, fetchTerms, claimedBy, budgetMs = CURRENT_TERMS_FETCH_BUDGET_MS, attemptSpacingMs = CURRENT_TERMS_ATTEMPT_SPACING_MS,
+    minRetryPauseMs = CURRENT_TERMS_MIN_RETRY_PAUSE_MS, sleep = realSleep, now = Date.now
+  } = params;
+  const started = now();
+  let attempt = 0;
   let lastError: unknown;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
+  while (true) {
+    attempt++;
+    const attemptStarted = now();
     try {
-      console.log(`Fetching the run's current terms (attempt ${attempt} of ${attempts})...`);
-      const terms = await fetchTerms();
-      if (!Array.isArray(terms)) {
-        throw new Error(`The terms endpoint returned ${typeof terms}, not a list of terms`);
-      }
+      console.log(`Fetching the run's current terms (attempt ${attempt})...`);
+      // fetchRaw() validates what it returns; validating here too keeps that true of any fetchTerms
+      const terms = validateTerms(await fetchTerms());
       const currentTerms: RunCurrentTerms = {
         terms, fetchedAt: new Date().toISOString(), attempts: attempt, ...(claimedBy ? { fetchedBy: claimedBy } : {})
       };
@@ -109,14 +131,20 @@ const fetchAndWrite = async (params: EnsureRunCurrentTermsParams): Promise<RunCu
       return currentTerms;
     } catch (error) {
       lastError = error;
-      console.error(`✗ Fetching the run's current terms failed (attempt ${attempt} of ${attempts}):`, loggableError(error));
-      if (attempt < attempts) {
-        await sleep(retryPauseMs);
+      const spacing = attemptSpacingMs[Math.min(attempt, attemptSpacingMs.length) - 1] ?? 0;
+      const pause = Math.max(minRetryPauseMs, attemptStarted + spacing - now());
+      const retry = now() + pause - started <= budgetMs;
+      console.error(`✗ Fetching the run's current terms failed (attempt ${attempt}; ` +
+        `${retry ? `retrying in ${Math.round(pause / 1000)} seconds` : 'giving up'}):`, loggableError(error));
+      if (!retry) {
+        break;
       }
+      await sleep(pause);
     }
   }
   const reason = lastError instanceof Error ? lastError.message : String(lastError);
-  throw new Error(`Could not fetch the run's current terms in ${attempts} attempts (last: ${reason})`);
+  const minutes = Math.round((now() - started) / 60_000);
+  throw new Error(`Could not fetch the run's current terms in ${minutes} minutes and ${attempt} attempt(s) (last: ${reason})`);
 };
 
 /**
@@ -154,7 +182,9 @@ export function applyTermsEndpoint(config: Config, termsEndpoint?: Flags['termsE
 /**
  * A processor's terms source: the run's current terms when the chunker fetched them, else undefined, which leaves the
  * mapper to fetch them from the terms endpoint as before (a run started before terms were fetched per run, or a
- * local run). A failure to read them is logged and falls back the same way.
+ * local run). A failure to read them is logged and falls back the same way, and so do recorded terms the mapper can't
+ * use (validateTerms(): a run whose chunker stored a bad response before the chunker checked them), whose fallback
+ * fetch then either gets good terms or fails the chunk, rather than mapping it without a current term.
  */
 export const readRunTermsDataSource = async (
   metadata: Pick<IMetadataStorage, 'readCurrentTerms'>,
@@ -164,6 +194,13 @@ export const readRunTermsDataSource = async (
     const currentTerms = await metadata.readCurrentTerms(params);
     if (!currentTerms) {
       console.log("The run has no current terms recorded: the mapper fetches them from the terms endpoint");
+      return undefined;
+    }
+    try {
+      validateTerms(currentTerms.terms);
+    } catch (invalid) {
+      console.warn("The run's recorded current terms are unusable, so the mapper fetches them:", loggableError(invalid),
+        `Recorded terms: ${JSON.stringify(currentTerms.terms).slice(0, 100_000)}`);
       return undefined;
     }
     console.log(`Using the run's current terms: ${currentTerms.terms.length} term(s), fetched at ${currentTerms.fetchedAt}`);

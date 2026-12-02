@@ -68,8 +68,9 @@ All chunking modules use `TestEnvironment` from `integration-core`; harness pref
 - `docker/chunker.ts` checks whether the run has reached its end at start-up and again just before fetching
   (`cancelIfAlreadyFinished()`), since the person cache can take minutes.
 - **A run's current terms are fetched once, before any chunk**: one chunker task wins `CURRENT_TERMS_FETCH_CLAIM` and
-  fetches them (up to 12 attempts of the endpoint's 5-minute timeout); the other tasks wait, keeping their queue
-  messages hidden; the processors read them. A terms failure fails the run (`src/chunking/RunCurrentTerms.ts`;
+  fetches them, retrying for up to an hour (a response that isn't a usable list of terms, even with HTTP 200, counts
+  as a failed attempt); the other tasks wait, keeping their queue messages hidden; the processors read them. A terms
+  failure fails the run (`src/chunking/RunCurrentTerms.ts`;
   [docs/CHUNKING_END_AND_FAILURE.md](docs/CHUNKING_END_AND_FAILURE.md#a-runs-current-terms-are-fetched-once)).
 - A chunk can exist before the run's person cache (a task that finds the cache lock held skips the build). Processors
   wait for it in `PersonCacheLookup` and, failing that, look people up in Huron directly; that lookup never throws.
@@ -133,6 +134,9 @@ matching bug fixed 2026-11-17: [docs/STORAGE_MODES.md](docs/STORAGE_MODES.md#sof
 Both keep their version and address, so updating a lockfile `integrity` and running `npm install` is not enough: npm
 records the new integrity but keeps the old files. Check `git diff package-lock.json` changes only the two
 `integrity` lines. The task image installs them from the lockfile, so push the image to each landscape afterwards.
+If the reinstall moved other packages too (it re-resolves integration-huron-person's dependencies, so newer
+`@aws-sdk` patch releases come in), restore the lockfile, replace only the old `integrity` value with the new one
+(`npm pack` prints it), delete `node_modules/integration-huron-person` and run `npm install`.
 
 ## Storage Modes
 

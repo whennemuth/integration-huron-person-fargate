@@ -32,7 +32,7 @@ the processor maximum, a mock reset, the counter reset and a parallel start, in 
   next task (`sendNextChunkingMessage()`, which re-forwards the run's fields); the offset and chunk-ordinal counter
   names; `keepMessageVisible()`, the heartbeat that keeps a task's message hidden while it waits.
 - `RunCurrentTerms.ts`: the run's current terms, fetched once per run (`ensureRunCurrentTerms()`: one task wins
-  `CURRENT_TERMS_FETCH_CLAIM` and fetches them, up to 12 attempts; the rest wait), read by the processors
+  `CURRENT_TERMS_FETCH_CLAIM` and fetches them, retrying for up to an hour; the rest wait), read by the processors
   (`readRunTermsDataSource()`); `applyTermsEndpoint()`, a simulated run's terms endpoint.
 - `fetch/ChunkFromAPI.ts` (harness `CHUNK_FROM_API`): a chunker task's work against the source API (`TaskParameters`
   from the queue message, `runChunking()`), and `findMissingChunkOrdinals()`.

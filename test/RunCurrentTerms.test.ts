@@ -3,7 +3,7 @@
  * the claim, with retries, waited for by every other task, and read by the processors.
  */
 import {
-  CURRENT_TERMS_FETCH_ATTEMPTS, ensureRunCurrentTerms, readRunTermsDataSource, RunCurrentTermsStore, runTermsDataSource
+  CURRENT_TERMS_FETCH_BUDGET_MS, CURRENT_TERMS_MIN_RETRY_PAUSE_MS, ensureRunCurrentTerms, readRunTermsDataSource, RunCurrentTermsStore, runTermsDataSource
 } from '../src/chunking/RunCurrentTerms';
 import { RunCurrentTerms } from '../src/chunking/metadata/IMetadataStorage';
 
@@ -58,29 +58,74 @@ describe('ensureRunCurrentTerms', () => {
     expect(s.writeCurrentTerms).toHaveBeenCalledWith(result);
   });
 
-  it('retries a failed fetch, pausing between attempts, and records how many it took', async () => {
+  /** A clock that sleeping and each fetch advance, the fetch taking fetchMs */
+  const clocked = (fetchMs: number, outcome: () => Promise<unknown>) => {
+    let clock = 0;
+    sleep.mockImplementation(async (ms: number) => { clock += ms; });
+    const fetchTerms = jest.fn(async () => { clock += fetchMs; return outcome(); });
+    return { fetchTerms, now: () => clock };
+  };
+
+  /** The staging terms endpoint's response on 2026-12-02: the gateway's error document, with HTTP 200 */
+  const gatewayError = { status_code: 'error', reason: 'REST API service endpoint returned error result: status code = 502' };
+
+  it('retries a failed fetch, and records how many attempts it took', async () => {
     const s = store();
     const fetchTerms = jest.fn()
       .mockRejectedValueOnce(new Error('timeout of 300000ms exceeded'))
       .mockResolvedValueOnce({ not: 'a list' })
       .mockResolvedValueOnce(terms);
 
-    const result = await ensureRunCurrentTerms({ store: s, fetchTerms, sleep, retryPauseMs: 30_000 });
+    const result = await ensureRunCurrentTerms({ store: s, fetchTerms, sleep });
 
     expect(result.attempts).toBe(3);
     expect(sleep).toHaveBeenCalledTimes(2);
-    expect(sleep).toHaveBeenCalledWith(30_000);
   });
 
-  it(`gives up after ${CURRENT_TERMS_FETCH_ATTEMPTS} attempts, writing nothing, so the chunker fails the run`, async () => {
+  it('never stores a response that is not a usable list of terms, retrying it like a timeout', async () => {
     const s = store();
-    const fetchTerms = jest.fn().mockRejectedValue(new Error('timeout of 300000ms exceeded'));
+    const fetchTerms = jest.fn()
+      .mockResolvedValueOnce([gatewayError])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ ...terms[0], currentInd: 'N' }])
+      .mockResolvedValueOnce(terms);
 
-    await expect(ensureRunCurrentTerms({ store: s, fetchTerms, sleep }))
-      .rejects.toThrow(`Could not fetch the run's current terms in ${CURRENT_TERMS_FETCH_ATTEMPTS} attempts (last: timeout of 300000ms exceeded)`);
-    expect(fetchTerms).toHaveBeenCalledTimes(CURRENT_TERMS_FETCH_ATTEMPTS);
-    expect(sleep).toHaveBeenCalledTimes(CURRENT_TERMS_FETCH_ATTEMPTS - 1);
+    const result = await ensureRunCurrentTerms({ store: s, fetchTerms, sleep });
+
+    expect(result).toMatchObject({ terms, attempts: 4 });
+    expect(s.writeCurrentTerms).toHaveBeenCalledTimes(1);
+    expect(s.writeCurrentTerms).toHaveBeenCalledWith(result);
+  });
+
+  it('spaces fast failures a minute, two, then five minutes apart, and gives up after the hour', async () => {
+    const s = store();
+    const { fetchTerms, now } = clocked(18_000, async () => gatewayError);
+
+    await expect(ensureRunCurrentTerms({ store: s, fetchTerms, sleep, now }))
+      .rejects.toThrow(/^Could not fetch the run's current terms in 58 minutes and 14 attempt\(s\) \(last: .*gateway error document/);
+    const pauses = sleep.mock.calls.map(([ms]) => ms);
+    expect(pauses.slice(0, 4)).toEqual([42_000, 102_000, 282_000, 282_000]);
+    expect(fetchTerms).toHaveBeenCalledTimes(14);
     expect(s.writeCurrentTerms).not.toHaveBeenCalled();
+  });
+
+  it('pauses only the minimum after attempts that time out, which also last about an hour', async () => {
+    const s = store();
+    const { fetchTerms, now } = clocked(300_000, async () => { throw new Error('timeout of 300000ms exceeded'); });
+
+    await expect(ensureRunCurrentTerms({ store: s, fetchTerms, sleep, now }))
+      .rejects.toThrow("Could not fetch the run's current terms in 60 minutes and 11 attempt(s) (last: timeout of 300000ms exceeded)");
+    expect(new Set(sleep.mock.calls.map(([ms]) => ms))).toEqual(new Set([CURRENT_TERMS_MIN_RETRY_PAUSE_MS]));
+  });
+
+  it('starts no attempt after the budget', async () => {
+    const s = store();
+    const { fetchTerms, now } = clocked(1_000, async () => { throw new Error('503'); });
+
+    await expect(ensureRunCurrentTerms({ store: s, fetchTerms, sleep, now, budgetMs: CURRENT_TERMS_FETCH_BUDGET_MS }))
+      .rejects.toThrow('Could not fetch');
+    const starts = sleep.mock.calls.reduce((acc: number[], [ms], i) => [...acc, acc[i] + 1_000 + ms], [0]);
+    expect(Math.max(...starts)).toBeLessThanOrEqual(CURRENT_TERMS_FETCH_BUDGET_MS);
   });
 
   it('waits for the terms while another task holds the claim, never fetching them itself', async () => {
@@ -141,6 +186,12 @@ describe("a processor's terms source", () => {
     const source = await readRunTermsDataSource({ readCurrentTerms }, params);
     expect(readCurrentTerms).toHaveBeenCalledWith(params);
     expect(await source!.fetchRaw()).toBe(terms);
+  });
+
+  it('leaves the mapper to fetch them when the recorded terms are unusable (a gateway error document stored as a term)', async () => {
+    const recorded = { terms: [{ status_code: 'error', reason: 'status code = 502' }], fetchedAt: '2026-12-02T10:04:46.381Z', attempts: 1 };
+    expect(await readRunTermsDataSource({ readCurrentTerms: jest.fn().mockResolvedValue(recorded) }, params)).toBeUndefined();
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('unusable'), expect.any(String), expect.stringContaining('status code = 502'));
   });
 
   it('leaves the mapper to fetch them for a run without them, or when they cannot be read', async () => {

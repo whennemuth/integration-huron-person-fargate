@@ -156,14 +156,14 @@ describe('chunker main(): the end-of-run check before fetching', () => {
     mockFinishedAnswers = [false, false];
     (ensureRunCurrentTerms as jest.Mock).mockImplementationOnce(async () => {
       mockCalls.push('ensureRunCurrentTerms');
-      throw new Error("Could not fetch the run's current terms in 12 attempts (last: timeout of 300000ms exceeded)");
+      throw new Error("Could not fetch the run's current terms in 60 minutes and 11 attempt(s) (last: timeout of 300000ms exceeded)");
     });
 
     await main();
 
     expect(mockCalls).toEqual([
       'isAlreadyFinished', 'sendNextChunkingMessage', 'writeFlags', 'ensureRunCurrentTerms',
-      "markRunFailed: Could not fetch the run's current terms in 12 attempts (last: timeout of 300000ms exceeded)"
+      "markRunFailed: Could not fetch the run's current terms in 60 minutes and 11 attempt(s) (last: timeout of 300000ms exceeded)"
     ]);
     expect(exitSpy).toHaveBeenCalledWith(1);
   });
