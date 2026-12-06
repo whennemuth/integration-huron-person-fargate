@@ -11,6 +11,18 @@ import { getConfig } from '../../../src/Utils';
 import { PersonLookupParams, PersonLookupResult, PersonLookupService } from './ServiceTypes';
 import { isABuid } from '../Utils';
 
+const isEmptyValue = (value: unknown): boolean => value === null || value === undefined || value === '' ||
+  (Array.isArray(value)
+    ? value.every(isEmptyValue)
+    : typeof value === 'object' ? Object.values(value as object).every(isEmptyValue) : false);
+
+/**
+ * Whether a CDM record holds a person. CDM answers a BUID it doesn't know with a record of that personid whose every
+ * section is empty (checked against preview's CDM, 2026-12-04), so that record means "not found".
+ */
+export const holdsPerson = (record: Record<string, unknown>): boolean =>
+  Object.entries(record ?? {}).some(([field, value]) => field !== 'personid' && !isEmptyValue(value));
+
 /**
  * Person lookup implementation using actual integration APIs
  */
@@ -78,8 +90,8 @@ export class PersonLookup implements PersonLookupService {
       config, buid: personId, responseFilter
     });
 
-    /** Fetch from the data source. */
-    const sourceData = await dataSource.fetchRaw();
+    /** Fetch from the data source, leaving out the empty record CDM returns for a BUID it doesn't know. */
+    const sourceData = (await dataSource.fetchRaw()).filter(holdsPerson);
 
     /** Validate the response population size (do not proceed further if it is NOT exactly 1) */
     if( sourceData.length === 0 ) {
