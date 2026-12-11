@@ -8,9 +8,9 @@
  */
 
 import { CrudOperation, humanReadableFromMilliseconds, IntegrationResult } from 'integration-core';
-import { Config, PersonRecordProcessor, TargetApiErrorEventProcessor } from 'integration-huron-person';
+import { Config, HuronPersonIntegrationResult, PersonRecordProcessor, TargetApiErrorEventProcessor } from 'integration-huron-person';
 import { SyncPopulation } from '../../docker/chunkTypes';
-import { LoggingTargetApiErrorProcessor, TrackingTargetApiErrorProcessor } from '../ApiErrorTracking';
+import { LoggingTargetApiErrorProcessor, SyncStatistics, TrackingTargetApiErrorProcessor } from '../ApiErrorTracking';
 import { NextChunk, QueueReader } from '../Queue';
 import { Flags } from '../chunking/metadata/IMetadataStorage';
 import { PreviousStateSource, previousStateSourceIn, requirePreviousStateSource } from '../chunking/PreviousStateSource';
@@ -133,8 +133,26 @@ export function pushedChangeCounts(result: IntegrationResult): ChangeCounts {
   };
 }
 
+/** The ineligible counts of a chunk's statistics item, from HuronPersonIntegration.run()'s result; none if it has none */
+export type IneligibleCounts = Pick<SyncStatistics, 'ineligibleCount' | 'ineligibleDeactivatedCount' |
+  'ineligibleNotInTargetCount' | 'ineligibleDeactivationFailedCount' | 'ineligibleLeftOutCount'>;
+
+export function ineligibleCounts(result: HuronPersonIntegrationResult): IneligibleCounts {
+  const { ineligible } = result;
+  if (!ineligible) {
+    return {};
+  }
+  return {
+    ineligibleCount: ineligible.ineligible,
+    ineligibleDeactivatedCount: ineligible.deactivated,
+    ineligibleNotInTargetCount: ineligible.notInTarget ?? 0,
+    ineligibleDeactivationFailedCount: ineligible.deactivationFailed,
+    ineligibleLeftOutCount: ineligible.leftOut
+  };
+}
+
 /** Logs HuronPersonIntegration.run()'s result and warns if the success/change math doesn't add up. */
-export function logIntegrationResult(result: IntegrationResult): void {
+export function logIntegrationResult(result: HuronPersonIntegrationResult): void {
   const { addedCount, updatedCount, removedCount } = pushedChangeCounts(result);
   console.log(`\n✓ Chunk integration completed with results:`);
   console.log(`  - Total Processed: ${result.totalProcessed}`);
@@ -144,6 +162,11 @@ export function logIntegrationResult(result: IntegrationResult): void {
   console.log(`  - + Added: ${addedCount}`);
   console.log(`  - ~ Updated: ${updatedCount}`);
   console.log(`  - - Removed: ${removedCount}`);
+  if (result.ineligible) {
+    const { ineligible, deactivated, notInTarget, deactivationFailed, leftOut } = result.ineligible;
+    console.log(`  - ⊗ Ineligible: ${ineligible} (${deactivated} deactivated, ${notInTarget ?? 0} not in Huron, ` +
+      `${deactivationFailed} failed to deactivate, ${leftOut} left out)`);
+  }
   console.log(`  - ⧗ Duration: ${humanReadableFromMilliseconds(result.duration ?? 0)}`);
 
   const changeSum = addedCount + updatedCount + removedCount;
@@ -161,7 +184,7 @@ export async function writeTrackerStatistics(params: {
   startTimestamp: string,
   chunkId?: string,
   processedRecordCount: number,
-  integrationResult?: IntegrationResult
+  integrationResult?: HuronPersonIntegrationResult
 }): Promise<void> {
   const { errorTracker, startTimestamp, chunkId, processedRecordCount, integrationResult } = params;
   if (!(errorTracker instanceof TrackingTargetApiErrorProcessor)) {
@@ -182,7 +205,8 @@ export async function writeTrackerStatistics(params: {
       successCount: integrationResult.successCount,
       failureCount: integrationResult.failureCount,
       skippedCount: integrationResult.skippedCount,
-      ...pushedChangeCounts(integrationResult)
+      ...pushedChangeCounts(integrationResult),
+      ...ineligibleCounts(integrationResult)
     })
   });
 

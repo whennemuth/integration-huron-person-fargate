@@ -56,6 +56,7 @@ import {
   Config,
   ConfigManager,
   HuronPersonIntegration,
+  HuronPersonIntegrationResult,
   PersonRecordProcessor,
   S3DataSourceConfig,
   TargetApiErrorEventProcessor,
@@ -189,7 +190,7 @@ export async function main(queueReader: QueueReader, personRecordProcessor?: Per
   let errorTracker: TargetApiErrorEventProcessor | undefined;
   let errorTrackingStatisticsTableName: string | undefined;
   let processedRecordCount = 0;
-  let integrationResult: IntegrationResult | undefined;
+  let integrationResult: HuronPersonIntegrationResult | undefined;
   let processingError: Error | null = null;
   const startTimestamp = new Date().toISOString();
 
