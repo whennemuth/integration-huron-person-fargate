@@ -66,17 +66,17 @@ describe('readLandscapeEntries', () => {
 
 describe('LandscapeRegistry', () => {
   const entries = [
-    parameter('staging', { landscape: 'staging', label: 'Staging', url: 'https://staging.person.huron.cssnprd.warhen.work', isDefault: true }),
+    parameter('staging', { landscape: 'staging', label: 'Staging', url: 'https://staging.person.huron.research-test.bu.edu', isDefault: true }),
     parameter('mock', { landscape: 'mock' }),
   ];
 
   it('fills in label and url defaults, flags the current landscape and sorts by landscape', async () => {
-    const registry = new LandscapeRegistry({ currentLandscape: 'mock', dashboardDomain: 'person.huron.cssnprd.warhen.work', client: ssmClient(entries) });
+    const registry = new LandscapeRegistry({ currentLandscape: 'mock', dashboardDomain: 'person.huron.research-test.bu.edu', client: ssmClient(entries) });
     expect(await registry.getLandscapes()).toEqual({
       current: 'mock',
       landscapes: [
-        { landscape: 'mock', label: 'mock', url: 'https://mock.person.huron.cssnprd.warhen.work', isDefault: false, current: true },
-        { landscape: 'staging', label: 'Staging', url: 'https://staging.person.huron.cssnprd.warhen.work', isDefault: true, current: false },
+        { landscape: 'mock', label: 'mock', url: 'https://mock.person.huron.research-test.bu.edu', isDefault: false, current: true },
+        { landscape: 'staging', label: 'Staging', url: 'https://staging.person.huron.research-test.bu.edu', isDefault: true, current: false },
       ]
     });
   });

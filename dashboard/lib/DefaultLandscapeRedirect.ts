@@ -155,7 +155,7 @@ export const planDefaultLandscapeRedirect = async (params: {
 }
 
 /**
- * The default landscape's dashboard domain (e.g. person.huron.cssnprd.warhen.work) redirects to
+ * The default landscape's dashboard domain (e.g. person.huron.research-test.bu.edu) redirects to
  * the default landscape's hostname: a CloudFront distribution whose viewer-request function answers
  * every request with a 302 (not a 301, because the default can move and browsers cache a 301), so
  * its origin is never reached and no sign-in is involved. Plus the domain's alias A record and its

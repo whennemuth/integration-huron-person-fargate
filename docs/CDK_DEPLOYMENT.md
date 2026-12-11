@@ -79,9 +79,9 @@ name a stack or use `--all`, or use the npm scripts:
 
 | Script | Stacks |
 |---|---|
-| `npm run deploy` | all (writes `cdk.out/synth.output.fargate.yaml` and `synth.output.dashboard.yaml`) |
-| `npm run deploy-fargate` | pipeline, after the shared network stack it depends on (writes `cdk.out/synth.output.fargate.yaml`) |
-| `npm run deploy-dashboard` | dashboard + edge-lambda (writes `cdk.out/synth.output.dashboard.yaml`) |
+| `npm run deploy` | all: the pipeline (with the shared network), then the dashboard (writes `cdk.out/synth.output.fargate.yaml` and `synth.output.dashboard.yaml`) |
+| `npm run deploy-fargate` | pipeline, after the shared network stack it depends on, with `--no-rollback` (writes `cdk.out/synth.output.fargate.yaml`) |
+| `npm run deploy-dashboard` | dashboard + edge-lambda, with rollback on (writes `cdk.out/synth.output.dashboard.yaml`; why: [dashboard/docs/DEPLOYMENT.md](../dashboard/docs/DEPLOYMENT.md#rollback)) |
 | `npm run teardown` | all |
 | `npm run teardown-fargate` | pipeline |
 | `npm run teardown-dashboard` | dashboard + edge-lambda |

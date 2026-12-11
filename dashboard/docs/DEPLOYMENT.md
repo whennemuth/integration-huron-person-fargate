@@ -17,7 +17,7 @@ That section is this directory's `IContext` minus `ACCOUNT` / `REGION` / `TAGS`,
 What it creates:
 
 - Distribution (CloudFront) and Shibboleth Lambda@Edge (separate us-east-1 edge-lambda stack).
-- A record `<landscape>.<dashboard domain>` (e.g. `staging.person.huron.cssnprd.warhen.work`) plus its
+- A record `<landscape>.<dashboard domain>` (e.g. `staging.person.huron.research-test.bu.edu`) plus its
   `/route53/arecords/<name>` ownership parameter, created by the Shibboleth construct when no record for the name
   exists.
 - Default landscape only (`isDefault`): the dashboard domain's redirect (below).
@@ -91,6 +91,40 @@ distribution uses and never changes the distribution; a version still replicated
 It skips a dashboard without edge functions (public mode), and never fails the deploy. Don't use the package's
 `deleteEdgeLambdaVersions` for this: it is a teardown tool that removes the edge functions from the distribution first.
 
+## Rollback
+
+`bin/deploy.sh` deploys the dashboard stack with rollback on, and only the pipeline stack with `--no-rollback`. CDK
+refuses a change that replaces a resource under `--no-rollback` unless someone confirms it at a terminal, so a
+scripted or background deploy stops with `TtyNotAttached: Change includes a replacement which cannot be deployed with
+"--no-rollback"`. A hostname change replaces the A record and its `/route53/arecords/<name>` ownership parameter, and
+a failed dashboard update is better restored than left half applied (with rollback on, CloudFormation puts the old
+hostname and record back). Found on 2026-12-10, moving the landscapes to `research-test.bu.edu` (below): the edge-lambda
+stack deployed, then the dashboard stack was refused untouched, still serving its old hostname.
+
+## Moving the dashboards to another domain
+
+Done once, on 2026-12-10, from `person.huron.cssnprd.warhen.work` (a zone on a personal domain) to
+`person.huron.research-test.bu.edu`. Per landscape it is a context change and a deploy:
+
+1. A us-east-1 certificate for the new dashboard domain and its wildcard, validated in the new zone (fargate
+   `README.md`, "Dashboard DNS and Certificates"). One certificate serves every landscape and the redirect.
+2. In the landscape's context, `DASHBOARD.ORIGIN.subdomain`, `DASHBOARD.DNS.hostedZone` and
+   `DASHBOARD.DNS.certificateARN`. With the landscape active, edit both `context/context.json` and
+   `context/context.<landscape>.json`: `swap.sh` saves `context.json` over the landscape's file when it switches away.
+3. `npm run deploy-dashboard`. CloudFront takes the new alias and certificate in place; the A record and its ownership
+   parameter are replaced in the new zone, the old ones deleted; the edge functions get new versions (the cookie domain
+   is in their bundle); the registry entry and `DASHBOARD_DOMAIN` change.
+
+What to expect:
+- **The old URL stops working** as soon as the distribution update finishes, with no redirect from it.
+- **Shared sign-in splits** while landscapes are on different dashboard domains (the cookie is scoped to one), so
+  switching between them asks for a second sign-in. Switcher links stay right: each registry entry has its own `url`.
+- **Move the default landscape last**: its stack owns the redirect, so the old dashboard domain keeps redirecting until
+  it moves, and the new one doesn't resolve until then.
+- **Sign-in**: the SAML assertion consumer URL is `https://<request host>/assert`, so the IdP sees the new host;
+  `shib-test.bu.edu` accepted `research-test.bu.edu` hosts with the SP entity ID unchanged. Test one landscape first.
+- **Afterwards**: once the old certificate's **In use by** is empty, delete it and its validation CNAME in the old zone.
+
 ## Teardown
 
 `teardown` / `teardown-dashboard` run `bin/teardown.sh`, which destroys the dashboard in three steps, because Lambda
@@ -133,9 +167,9 @@ The landscape picker's data is a registry of SSM parameters, one per landscape, 
 
 ## Dashboard domain and default landscape redirect
 
-The **dashboard domain** (`person.huron.cssnprd.warhen.work`) is the parent of every landscape's hostname,
+The **dashboard domain** (`person.huron.research-test.bu.edu`) is the parent of every landscape's hostname,
 `ORIGIN.subdomain` = `<landscape>.<dashboard domain>`, inside the account's hosted zone (`DNS.hostedZone`,
-`cssnprd.warhen.work`). It has no setting of its own: `lib/DashboardDomain.ts` derives it from `ORIGIN.subdomain`
+`research-test.bu.edu`). It has no setting of its own: `lib/DashboardDomain.ts` derives it from `ORIGIN.subdomain`
 (minus the first label), and `assertLandscapeHostname()` fails synth unless that first label is the landscape. The
 Lambda gets it as `DASHBOARD_DOMAIN`.
 

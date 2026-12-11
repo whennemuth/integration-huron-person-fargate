@@ -53,12 +53,24 @@ if [ "$target" != "fargate" ] && [ -n "$dashboard_stack" ] ; then
   echo "Template: cdk.out/synth.output.dashboard.yaml"
 fi
 
-# A named dashboard stack brings its us-east-1 edge-lambda stack (a dependency) along
+# A named stack brings its dependencies along: the pipeline the shared network stack, the dashboard its us-east-1
+# edge-lambda stack. The pipeline goes first (the dashboard reads its resources).
+# The dashboard deploys with rollback on: CDK refuses a change that replaces a resource (a hostname change replaces
+# the A record and its ownership parameter) under --no-rollback unless confirmed at a terminal, so a scripted or
+# background deploy would stop with TtyNotAttached; and a failed dashboard update is better restored than left half
+# applied. The pipeline keeps --no-rollback.
+deploy_fargate() { cdk deploy --app cdk.out "$fargate_stack" --no-rollback --require-approval never ; }
+deploy_dashboard() { cdk deploy --app cdk.out "$dashboard_stack" --require-approval never ; }
 echo -e "${GREEN}Step 3: Deploying...${NC}"
 case "$target" in
-  all)       cdk deploy --app cdk.out --all --no-rollback --require-approval never ;;
-  fargate)   cdk deploy --app cdk.out "$fargate_stack" --no-rollback --require-approval never ;;
-  dashboard) cdk deploy --app cdk.out "$dashboard_stack" --no-rollback --require-approval never ;;
+  all)
+    deploy_fargate
+    if [ -n "$dashboard_stack" ] ; then
+      deploy_dashboard
+    fi
+    ;;
+  fargate)   deploy_fargate ;;
+  dashboard) deploy_dashboard ;;
 esac
 
 # A deploy that changes an edge function logs "DELETE_FAILED (skipped)" for the versions it replaced (still
