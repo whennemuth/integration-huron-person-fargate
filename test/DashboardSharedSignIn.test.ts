@@ -15,7 +15,7 @@ import { createDashboardStack } from '../dashboard/lib/DashboardStacks';
 import { applySharedSignIn, SHARED_SIGN_IN_COOKIE_NAME } from '../dashboard/lib/SharedSignIn';
 
 const signIn = new TestSignIn();
-const SUBDOMAIN = 'mock.person.huron.cssnprd.warhen.work';
+const SUBDOMAIN = 'mock.person.huron.research-test.bu.edu';
 
 const makeDashboard = (overrides: Record<string, any> = {}): Record<string, any> => ({
   STACK_ID: 'hp-dashboard',
@@ -53,7 +53,7 @@ describe('applySharedSignIn', () => {
 
   it('scopes the shared cookie name to the dashboard domain', () => {
     const { SHIBBOLETH } = applySharedSignIn(makeDashboard({ sharedSignIn: true }) as AuthenticatedContext);
-    expect(SHIBBOLETH).toMatchObject({ cookieDomain: 'person.huron.cssnprd.warhen.work', cookieName: SHARED_SIGN_IN_COOKIE_NAME });
+    expect(SHIBBOLETH).toMatchObject({ cookieDomain: 'person.huron.research-test.bu.edu', cookieName: SHARED_SIGN_IN_COOKIE_NAME });
     expect(SHARED_SIGN_IN_COOKIE_NAME).not.toBe(JwtTools.COOKIE_NAME);
   });
 
@@ -63,7 +63,7 @@ describe('applySharedSignIn', () => {
   });
 
   it('fails when the context also sets the cookie name or domain itself', () => {
-    for (const cookie of [{ cookieName: 'other' }, { cookieDomain: 'warhen.work' }]) {
+    for (const cookie of [{ cookieName: 'other' }, { cookieDomain: 'bu.edu' }]) {
       const settings = makeDashboard({ sharedSignIn: true });
       settings.SHIBBOLETH = { ...settings.SHIBBOLETH, ...cookie };
       expect(() => applySharedSignIn(settings as AuthenticatedContext)).toThrow(/remove them from the context/);
@@ -104,7 +104,7 @@ describe('createDashboardStack cookie settings', () => {
 
   it('gives the edge functions and the Lambda the shared cookie for a sharedSignIn landscape', async () => {
     const { shibContext, authCookieName } = await synth(makeDashboard({ sharedSignIn: true }));
-    expect(shibContext.SHIBBOLETH).toMatchObject({ cookieDomain: 'person.huron.cssnprd.warhen.work', cookieName: SHARED_SIGN_IN_COOKIE_NAME });
+    expect(shibContext.SHIBBOLETH).toMatchObject({ cookieDomain: 'person.huron.research-test.bu.edu', cookieName: SHARED_SIGN_IN_COOKIE_NAME });
     expect(authCookieName).toBe(SHARED_SIGN_IN_COOKIE_NAME);
   });
 

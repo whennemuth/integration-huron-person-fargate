@@ -17,14 +17,14 @@ const STACK_NAME = 'hp-dashboard-staging';
 
 const context = (overrides: Record<string, any> = {}): IContext => ({
   REGION: 'us-east-2',
-  ORIGIN: { subdomain: 'staging.person.huron.cssnprd.warhen.work' },
-  DNS: { hostedZone: 'cssnprd.warhen.work', certificateARN: CERTIFICATE_ARN },
+  ORIGIN: { subdomain: 'staging.person.huron.research-test.bu.edu' },
+  DNS: { hostedZone: 'research-test.bu.edu', certificateARN: CERTIFICATE_ARN },
   isDefault: true,
   ...overrides
 } as any);
 
 const lookups = (overrides: Partial<RedirectLookups> = {}): RedirectLookups => ({
-  certificateNames: jest.fn().mockResolvedValue(['person.huron.cssnprd.warhen.work', '*.person.huron.cssnprd.warhen.work']),
+  certificateNames: jest.fn().mockResolvedValue(['person.huron.research-test.bu.edu', '*.person.huron.research-test.bu.edu']),
   hostedZoneId: jest.fn().mockResolvedValue('Z123'),
   aRecordExists: jest.fn().mockResolvedValue(false),
   recordOwner: jest.fn().mockResolvedValue(undefined),
@@ -33,13 +33,13 @@ const lookups = (overrides: Partial<RedirectLookups> = {}): RedirectLookups => (
 
 describe('dashboard domain', () => {
   it('is the landscape hostname minus its first label', () => {
-    expect(dashboardDomain('staging.person.huron.cssnprd.warhen.work')).toBe('person.huron.cssnprd.warhen.work');
+    expect(dashboardDomain('staging.person.huron.research-test.bu.edu')).toBe('person.huron.research-test.bu.edu');
   });
 
   it('requires the hostname to start with the landscape', () => {
-    expect(() => assertLandscapeHostname({ landscape: 'staging', subdomain: 'staging.person.huron.cssnprd.warhen.work' })).not.toThrow();
+    expect(() => assertLandscapeHostname({ landscape: 'staging', subdomain: 'staging.person.huron.research-test.bu.edu' })).not.toThrow();
     expect(() => assertLandscapeHostname({ landscape: 'staging' })).not.toThrow();
-    expect(() => assertLandscapeHostname({ landscape: 'staging', subdomain: 'preview.person.huron.cssnprd.warhen.work' }))
+    expect(() => assertLandscapeHostname({ landscape: 'staging', subdomain: 'preview.person.huron.research-test.bu.edu' }))
       .toThrow(/must be <landscape>.<dashboard domain>/);
     expect(() => assertLandscapeHostname({ landscape: 'staging', subdomain: 'staging.com' })).toThrow();
   });
@@ -47,21 +47,21 @@ describe('dashboard domain', () => {
 
 describe('certificateCovers', () => {
   it('matches the exact name, or a wildcard one label up', () => {
-    expect(certificateCovers('person.huron.cssnprd.warhen.work', 'person.huron.cssnprd.warhen.work')).toBe(true);
-    expect(certificateCovers('*.huron.cssnprd.warhen.work', 'person.huron.cssnprd.warhen.work')).toBe(true);
-    expect(certificateCovers('*.cssnprd.warhen.work', 'person.huron.cssnprd.warhen.work')).toBe(false);
-    expect(certificateCovers('*.person.huron.cssnprd.warhen.work', 'person.huron.cssnprd.warhen.work')).toBe(false);
+    expect(certificateCovers('person.huron.research-test.bu.edu', 'person.huron.research-test.bu.edu')).toBe(true);
+    expect(certificateCovers('*.huron.research-test.bu.edu', 'person.huron.research-test.bu.edu')).toBe(true);
+    expect(certificateCovers('*.research-test.bu.edu', 'person.huron.research-test.bu.edu')).toBe(false);
+    expect(certificateCovers('*.person.huron.research-test.bu.edu', 'person.huron.research-test.bu.edu')).toBe(false);
   });
 });
 
 describe('redirect function', () => {
-  const handler = new Function(`${redirectFunctionCode('staging.person.huron.cssnprd.warhen.work')}; return handler;`)();
+  const handler = new Function(`${redirectFunctionCode('staging.person.huron.research-test.bu.edu')}; return handler;`)();
   const redirect = (uri: string, querystring: Record<string, any> = {}) => handler({ request: { uri, querystring } });
 
   it('answers with a 302 to the default landscape, keeping the path', () => {
     const response = redirect('/dashboard');
     expect(response.statusCode).toBe(302);
-    expect(response.headers.location.value).toBe('https://staging.person.huron.cssnprd.warhen.work/dashboard');
+    expect(response.headers.location.value).toBe('https://staging.person.huron.research-test.bu.edu/dashboard');
     expect(response.headers['cache-control'].value).toBe('no-store');
   });
 
@@ -72,7 +72,7 @@ describe('redirect function', () => {
       flag: { value: '' },
     });
     expect(response.headers.location.value)
-      .toBe('https://staging.person.huron.cssnprd.warhen.work/api/runs?limit=5&tag=a&tag=b%20c&flag');
+      .toBe('https://staging.person.huron.research-test.bu.edu/api/runs?limit=5&tag=a&tag=b%20c&flag');
   });
 });
 
@@ -83,10 +83,10 @@ describe('planDefaultLandscapeRedirect', () => {
   it('redirects the dashboard domain to the landscape and creates its record when none exists', async () => {
     const plan = await planDefaultLandscapeRedirect({ context: context(), stackName: STACK_NAME, lookups: lookups() });
     expect(plan).toEqual({
-      domain: 'person.huron.cssnprd.warhen.work',
-      targetHost: 'staging.person.huron.cssnprd.warhen.work',
+      domain: 'person.huron.research-test.bu.edu',
+      targetHost: 'staging.person.huron.research-test.bu.edu',
       certificateArn: CERTIFICATE_ARN,
-      hostedZone: 'cssnprd.warhen.work',
+      hostedZone: 'research-test.bu.edu',
       hostedZoneId: 'Z123',
       createRecord: true,
     });
@@ -105,28 +105,28 @@ describe('planDefaultLandscapeRedirect', () => {
   });
 
   it('fails when the certificate does not cover the dashboard domain', async () => {
-    const wrongCertificate = lookups({ certificateNames: jest.fn().mockResolvedValue(['*.cssnprd.warhen.work']) });
+    const wrongCertificate = lookups({ certificateNames: jest.fn().mockResolvedValue(['*.research-test.bu.edu']) });
     await expect(planDefaultLandscapeRedirect({ context: context(), stackName: STACK_NAME, lookups: wrongCertificate }))
-      .rejects.toThrow(/does not cover person.huron.cssnprd.warhen.work/);
+      .rejects.toThrow(/does not cover person.huron.research-test.bu.edu/);
   });
 
   it('fails without a hostname, hosted zone or certificate, or when the zone is missing', async () => {
-    for (const overrides of [{ ORIGIN: {} }, { DNS: { certificateARN: CERTIFICATE_ARN } }, { DNS: { hostedZone: 'cssnprd.warhen.work' } }]) {
+    for (const overrides of [{ ORIGIN: {} }, { DNS: { certificateARN: CERTIFICATE_ARN } }, { DNS: { hostedZone: 'research-test.bu.edu' } }]) {
       await expect(planDefaultLandscapeRedirect({ context: context(overrides), stackName: STACK_NAME, lookups: lookups() }))
         .rejects.toThrow(/needs DASHBOARD.ORIGIN.subdomain/);
     }
     const noZone = lookups({ hostedZoneId: jest.fn().mockResolvedValue(undefined) });
     await expect(planDefaultLandscapeRedirect({ context: context(), stackName: STACK_NAME, lookups: noZone }))
-      .rejects.toThrow(/hosted zone cssnprd.warhen.work/);
+      .rejects.toThrow(/hosted zone research-test.bu.edu/);
   });
 });
 
 describe('DefaultLandscapeRedirect', () => {
   const plan: DefaultLandscapeRedirectPlan = {
-    domain: 'person.huron.cssnprd.warhen.work',
-    targetHost: 'staging.person.huron.cssnprd.warhen.work',
+    domain: 'person.huron.research-test.bu.edu',
+    targetHost: 'staging.person.huron.research-test.bu.edu',
     certificateArn: CERTIFICATE_ARN,
-    hostedZone: 'cssnprd.warhen.work',
+    hostedZone: 'research-test.bu.edu',
     hostedZoneId: 'Z123',
     createRecord: true,
   };
@@ -140,7 +140,7 @@ describe('DefaultLandscapeRedirect', () => {
     const template = synth();
     template.hasResourceProperties('AWS::CloudFront::Distribution', {
       DistributionConfig: Match.objectLike({
-        Aliases: ['person.huron.cssnprd.warhen.work'],
+        Aliases: ['person.huron.research-test.bu.edu'],
         ViewerCertificate: Match.objectLike({ AcmCertificateArn: CERTIFICATE_ARN }),
         DefaultCacheBehavior: Match.objectLike({
           FunctionAssociations: [Match.objectLike({ EventType: 'viewer-request' })]
@@ -149,16 +149,16 @@ describe('DefaultLandscapeRedirect', () => {
     });
     const [fn] = Object.values(template.findResources('AWS::CloudFront::Function'));
     expect(fn.Properties.FunctionConfig.Runtime).toBe('cloudfront-js-2.0');
-    expect(fn.Properties.FunctionCode).toContain('"staging.person.huron.cssnprd.warhen.work"');
+    expect(fn.Properties.FunctionCode).toContain('"staging.person.huron.research-test.bu.edu"');
   });
 
   it('creates the alias A record and its ownership parameter', () => {
     const template = synth();
     template.hasResourceProperties('AWS::Route53::RecordSet', {
-      Name: 'person.huron.cssnprd.warhen.work.', Type: 'A', HostedZoneId: 'Z123'
+      Name: 'person.huron.research-test.bu.edu.', Type: 'A', HostedZoneId: 'Z123'
     });
     template.hasResourceProperties('AWS::SSM::Parameter', {
-      Name: '/route53/arecords/person.huron.cssnprd.warhen.work', Value: STACK_NAME
+      Name: '/route53/arecords/person.huron.research-test.bu.edu', Value: STACK_NAME
     });
   });
 

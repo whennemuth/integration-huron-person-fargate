@@ -19,7 +19,7 @@ export const assertLandscapeHostname = (params: { landscape: string, subdomain?:
   if (firstLabel !== landscape || !dashboardDomain(subdomain).includes('.')) {
     throw new Error(
       `DASHBOARD.ORIGIN.subdomain ${subdomain} must be <landscape>.<dashboard domain>, ` +
-      `e.g. ${landscape}.person.huron.cssnprd.warhen.work, for the ${landscape} landscape`
+      `e.g. ${landscape}.person.huron.research-test.bu.edu, for the ${landscape} landscape`
     );
   }
 }

@@ -16,12 +16,12 @@
     "ORIGIN": {
       "originType": "function-url",
       "httpsPort": 443,
-      "subdomain": "migration.person.huron.cssnprd.warhen.work",
+      "subdomain": "migration.person.huron.research-test.bu.edu",
       "appAuthorization": true
     },
     "DNS": {
-      "hostedZone": "cssnprd.warhen.work",
-      "certificateARN": "arn:aws:acm:us-east-1:770203350335:certificate/a86f025f-af63-4cca-a758-1b77e1f2e0e6"
+      "hostedZone": "research-test.bu.edu",
+      "certificateARN": "arn:aws:acm:us-east-1:770203350335:certificate/b75e14cb-7ae3-4511-997d-f86073a5c95f"
     },
     "APP_LOGIN_HEADER": "SHIB-HANDLER",
     "APP_LOGOUT_HEADER": "SHIB-IDP-LOGOUT",

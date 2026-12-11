@@ -213,7 +213,8 @@ Rules:
   landscape's dashboard stack, and the shared network stack the pipeline depends on.
 - **Deploy and tear down** (from the repo root): `npm run deploy` (every stack) / `deploy-fargate` / `deploy-dashboard`,
   all through `bin/deploy.sh`, which synthesizes once and writes each deployed stack's template to
-  `cdk.out/synth.output.<fargate|dashboard>.yaml` from the cloud assembly (`cdk synth --app cdk.out -e`); `npm run teardown` / `teardown-fargate` / `teardown-dashboard`
+  `cdk.out/synth.output.<fargate|dashboard>.yaml` from the cloud assembly (`cdk synth --app cdk.out -e`), then
+  deploys the pipeline with `--no-rollback` and the dashboard with rollback on (`dashboard/CLAUDE.md`); `npm run teardown` / `teardown-fargate` / `teardown-dashboard`
   through `bin/teardown.sh`. More: [docs/CDK_DEPLOYMENT.md](docs/CDK_DEPLOYMENT.md).
 
 ### Shared Network Stack
@@ -238,8 +239,8 @@ Why it exists (the 2026-11-12 incident), and how a network was imported into it 
 
 The dashboard (`dashboard/`, see `dashboard/CLAUDE.md`) is a second stack in this CDK app: `bin/App.ts` calls
 `createDashboardStack()` when the context has a `DASHBOARD` section, creating `${DASHBOARD.STACK_ID}-${landscape}`
-(`hp-dashboard-<landscape>`, at `<landscape>.person.huron.cssnprd.warhen.work`; the default landscape's stack also
-redirects `person.huron.cssnprd.warhen.work` to it). It shares no CloudFormation exports with the pipeline stack: it
+(`hp-dashboard-<landscape>`, at `<landscape>.person.huron.research-test.bu.edu`; the default landscape's stack also
+redirects `person.huron.research-test.bu.edu` to it). It shares no CloudFormation exports with the pipeline stack: it
 reads the landscape's config secret, tables and chunks bucket by the same deterministic names
 (`integrationSecretName()`, `dashboard/lib/LandscapeResources.ts`). It reports on runs in-process over
 `src/reporting/RunReporting.ts`, and lists landscapes from SSM parameters under `/hp-dashboard/landscapes`.

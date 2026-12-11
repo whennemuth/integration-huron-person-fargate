@@ -164,6 +164,9 @@ npm run -s dashboard:prune-edge-versions [-- --dryrun]  # Delete edge function v
 
 Rules:
 - **Keep the stack name within 25 characters** (the Shibboleth construct names a bucket after it).
+- **Deploy the dashboard with rollback on** (`bin/deploy.sh` does; never add `--no-rollback` for it): a change that
+  replaces a resource, such as a hostname change replacing the A record, is refused under `--no-rollback` without a
+  terminal (`TtyNotAttached`). Why, and moving to another domain: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#rollback).
 - **`DELETE_FAILED (skipped)` for an old edge function version is expected** after a deploy that changes an edge
   function; `bin/deploy.sh` prunes old versions afterwards with `pruneEdgeLambdaVersions`. Never use the package's
   `deleteEdgeLambdaVersions` to prune: it removes the edge functions from the distribution first.
