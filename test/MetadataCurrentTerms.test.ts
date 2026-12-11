@@ -44,8 +44,9 @@ describe("MetadataForS3: a run's current terms", () => {
 });
 
 describe("readPriorCurrentTerms: an earlier run's terms, in each storage mode", () => {
-  const thisRun = '2026-12-03T10:00:00.000Z';
-  const yesterday = '2026-12-02T10:00:24.072Z';
+  // Relative to now: an earlier run is taken only if it started within maxAgeMs (plus a margin) of the wall clock
+  const thisRun = new Date(Date.now() - 60 * 60_000).toISOString();
+  const yesterday = new Date(Date.now() - 25 * 60 * 60_000).toISOString();
   const chunkDirectory = `chunks/person-full/${thisRun}`;
   const priorTerms = {
     terms: [{ term: '2268', academicCareer: 'UGRD', currentInd: 'Y' }],
