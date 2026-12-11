@@ -174,6 +174,42 @@ describe.each([false, true])('run-history.js (minified: %s)', minified => {
       expect(RunDetailView.tilesHtml(uncounted, NOW)).not.toContain('Reactivated');
     });
 
+    it('shows the ineligible people, and what became of them, only for runs that counted them', () => {
+      const results = { processed: 320, succeeded: 318, failed: 2, skipped: 0, added: 10, updated: 290, removed: 18,
+        ineligible: { ineligible: 2720, deactivated: 17, notInTarget: 1, deactivationFailed: 1, leftOut: 2701 } };
+      const summary = { syncRunId: '2026-12-12T02:00:00.000Z', status: 'SUCCEEDED', storageMode: 'dynamodb', results };
+      const run = new RunView({ syncRunId: summary.syncRunId, status: 'SUCCEEDED', summary });
+      expect(run.hasIneligibleCount).toBe(true);
+      expect(run.ineligibleNote).toBe('17 deactivated (in Deactivated), 1 not in Huron, 1 failed, 2,701 left out');
+      const tiles = RunDetailView.tilesHtml(run, NOW);
+      expect(tiles).toContain('>Ineligible<');
+      expect(tiles).toContain((2720).toLocaleString());
+      // Deactivated is unchanged: the ineligible deactivations are among the removed
+      expect(run.deactivated).toBe(18);
+      const view = Object.assign(Object.create(RunDetailView.prototype), { run, capabilities: {} });
+      expect(Object.fromEntries(view.summaryFacts()).Ineligible).toBe(`${(2720).toLocaleString()}: ${run.ineligibleNote}`);
+
+      // Nothing not in Huron or failed: left out of the note
+      const clean = new RunView({ syncRunId: summary.syncRunId, status: 'SUCCEEDED',
+        summary: { ...summary, results: { ...results, ineligible: { ineligible: 5, deactivated: 2, notInTarget: 0, deactivationFailed: 0, leftOut: 3 } } } });
+      expect(clean.ineligibleNote).toBe('2 deactivated (in Deactivated), 3 left out');
+
+      // A run from before they were counted: no tile, no fact
+      const { ineligible: _, ...before } = results;
+      const older = new RunView({ syncRunId: summary.syncRunId, status: 'SUCCEEDED', summary: { ...summary, results: before } });
+      expect(older.hasIneligibleCount).toBe(false);
+      expect(RunDetailView.tilesHtml(older, NOW)).not.toContain('Ineligible');
+      const olderView = Object.assign(Object.create(RunDetailView.prototype), { run: older, capabilities: {} });
+      expect(Object.fromEntries(olderView.summaryFacts())).not.toHaveProperty('Ineligible');
+    });
+
+    it('adds an Ineligible chunk column, after Updated, only when a chunk reported it', () => {
+      const labels = (chunks: any[]) => RunDetailView.chunkColumns(chunks).map(([label]: [string]) => label);
+      expect(labels([{ totalRecords: 1 }, { totalRecords: 2 }])).toEqual(['Records', 'Succeeded', 'Failed', 'Added', 'Updated', 'Errors', 'Throttled']);
+      expect(labels([{ totalRecords: 1 }, { totalRecords: 2, ineligibleCount: 0 }]))
+        .toEqual(['Records', 'Succeeded', 'Failed', 'Added', 'Updated', 'Ineligible', 'Errors', 'Throttled']);
+    });
+
     it("reads an unfinished run's figures so far from its progress, its duration to the last chunk", () => {
       const run = new RunView(incomplete);
       expect(run.hasSummary).toBe(false);

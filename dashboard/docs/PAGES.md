@@ -99,7 +99,11 @@ the run reporting routes ([API.md](API.md#run-reporting)). Its classes each do o
   the summary's figures when the post-processor wrote one, else what the metadata, flags and terminal error say, with
   the report's `progress` (the chunk statistics summed so far) as the figures (`soFar`). An unfinished run's duration
   runs from its start to its last chunk (`lastChunkAt`), not to now. Deactivations are the processors' `removed` plus
-  the deletion step's `deletedCount`.
+  the deletion step's `deletedCount`. The processors' `removed` is their deactivations of people ineligible for the
+  sync; `results.ineligible` (absent for runs from before it was counted) says what became of every ineligible
+  person: an Ineligible tile (`RunView.ineligibleNote`: deactivated, which are in Deactivated, not in Huron, failed,
+  and left out, which are in no other figure), an Ineligible fact on the Overview tab, and an Ineligible column in
+  the chunk table when any chunk reported it (`RunDetailView.chunkColumns()`).
 - **An unfinished run's status is its phase** (`RunView.phase(now)`, drawn by `RunView.statusBadgeHtml(now)` in the
   list's Status, the run page's header, Overview and Bulk sync's status panel), in place of "Incomplete":
   **Fetching** (the chunker hasn't found the end of the source; no percent), **Processing**, **Post-processing** (every

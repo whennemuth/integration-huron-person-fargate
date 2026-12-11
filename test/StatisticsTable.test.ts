@@ -244,6 +244,22 @@ describe('StatisticsTable', () => {
         });
       });
 
+      it('sums the ineligible counts of the chunks that reported them', () => {
+        const { results } = sumChunkStatistics([
+          chunk('chunk-0000', { removedCount: 6, ineligibleCount: 50, ineligibleDeactivatedCount: 5, ineligibleNotInTargetCount: 1,
+            ineligibleDeactivationFailedCount: 2, ineligibleLeftOutCount: 42 }),
+          chunk('chunk-0001', { ineligibleCount: 10, ineligibleDeactivatedCount: 1, ineligibleNotInTargetCount: 0,
+            ineligibleDeactivationFailedCount: 0, ineligibleLeftOutCount: 9 }),
+          chunk('chunk-0002')
+        ]);
+        expect(results.ineligible).toEqual({ ineligible: 60, deactivated: 6, notInTarget: 1, deactivationFailed: 2, leftOut: 51 });
+        expect(results.removed).toBe(6);
+      });
+
+      it('reports no ineligible figures when no chunk reported them', () => {
+        expect(sumChunkStatistics([chunk('chunk-0000'), chunk('chunk-0001')]).results.ineligible).toBeUndefined();
+      });
+
       it('treats counts missing from older chunk items as zero', () => {
         const { results } = sumChunkStatistics([chunk('chunk-0000')]);
         expect(results).toEqual({ processed: 200, succeeded: 0, failed: 0, skipped: 0, added: 0, updated: 0, removed: 0 });
