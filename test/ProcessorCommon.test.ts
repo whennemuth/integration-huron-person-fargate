@@ -2,7 +2,8 @@ import { DynamoDBClient, PutItemCommand } from '@aws-sdk/client-dynamodb';
 import { mockClient } from 'aws-sdk-client-mock';
 import { CrudOperation, IntegrationResult, SinglePushResult, Status } from 'integration-core';
 import { TrackingTargetApiErrorProcessor } from '../src/ApiErrorTracking';
-import { pushedChangeCounts, writeTrackerStatistics } from '../src/processing/ProcessorCommon';
+import { HuronPersonIntegrationResult } from 'integration-huron-person';
+import { ineligibleCounts, pushedChangeCounts, writeTrackerStatistics } from '../src/processing/ProcessorCommon';
 
 const dynamoMock = mockClient(DynamoDBClient);
 
@@ -65,6 +66,32 @@ describe('writeTrackerStatistics', () => {
     });
   });
 
+  it("records the chunk's ineligible people, and none when its result has no ineligible figures", async () => {
+    const integrationResult: HuronPersonIntegrationResult = {
+      totalProcessed: 12, successCount: 10, failureCount: 2, skippedCount: 0,
+      addedCount: 2, updatedCount: 3, removedCount: 5,
+      ineligible: { ineligible: 40, deactivated: 5, notInTarget: 1, deactivationFailed: 1, leftOut: 33 }
+    };
+
+    await writeTrackerStatistics({
+      errorTracker: tracker(), startTimestamp: '2026-10-01T00:00:01.000Z', chunkId: '0007',
+      processedRecordCount: 12, integrationResult
+    });
+
+    expect(writtenItem()).toMatchObject({
+      ineligibleCount: { N: '40' }, ineligibleDeactivatedCount: { N: '5' }, ineligibleNotInTargetCount: { N: '1' },
+      ineligibleDeactivationFailedCount: { N: '1' }, ineligibleLeftOutCount: { N: '33' }
+    });
+
+    dynamoMock.resetHistory();
+    const { ineligible: _, ...withoutIneligible } = integrationResult;
+    await writeTrackerStatistics({
+      errorTracker: tracker(), startTimestamp: '2026-10-01T00:00:01.000Z', chunkId: '0008',
+      processedRecordCount: 12, integrationResult: withoutIneligible
+    });
+    expect(writtenItem().ineligibleCount).toBeUndefined();
+  });
+
   it('omits the counts when the chunk produced no IntegrationResult', async () => {
     await writeTrackerStatistics({
       errorTracker: tracker(), startTimestamp: '2026-10-01T00:00:01.000Z', chunkId: '0007', processedRecordCount: 0
@@ -72,6 +99,20 @@ describe('writeTrackerStatistics', () => {
 
     expect(writtenItem().successCount).toBeUndefined();
     expect(writtenItem().addedCount).toBeUndefined();
+  });
+});
+
+describe('ineligibleCounts', () => {
+  const base: IntegrationResult = { totalProcessed: 0, successCount: 0, failureCount: 0, skippedCount: 0, addedCount: 0, updatedCount: 0, removedCount: 0 };
+
+  it("maps the run's ineligible outcome to the statistics item's counts", () => {
+    expect(ineligibleCounts({ ...base, ineligible: { ineligible: 3, deactivated: 1, notInTarget: 0, deactivationFailed: 1, leftOut: 1 } }))
+      .toEqual({ ineligibleCount: 3, ineligibleDeactivatedCount: 1, ineligibleNotInTargetCount: 0,
+        ineligibleDeactivationFailedCount: 1, ineligibleLeftOutCount: 1 });
+  });
+
+  it('gives no counts for a result without them', () => {
+    expect(ineligibleCounts(base)).toEqual({});
   });
 });
 

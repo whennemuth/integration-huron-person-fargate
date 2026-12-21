@@ -81,6 +81,15 @@ export interface SyncStatistics {
   addedCount?: number;
   updatedCount?: number;
   removedCount?: number;
+  // The chunk's people ineligible for the sync (HuronPersonIntegrationResult.ineligible); absent on items written
+  // before they were recorded. Deactivations among them are also in removedCount and successCount or failureCount.
+  ineligibleCount?: number;
+  ineligibleDeactivatedCount?: number;
+  /** Ineligible people whose deactivation found nobody in Huron: their record is marked deleted; a failure */
+  ineligibleNotInTargetCount?: number;
+  ineligibleDeactivationFailedCount?: number;
+  /** Ineligible people with nothing to deactivate: no API call, in no other count */
+  ineligibleLeftOutCount?: number;
 }
 
 /**

@@ -267,6 +267,9 @@ class RunView {
         this.succeeded = results.succeeded;
         this.failed = results.failed;
         this.skipped = results.skipped;
+        /* People ineligible for the sync ({ ineligible, deactivated, notInTarget, deactivationFailed, leftOut }); absent
+           for runs from before it was recorded */
+        this.ineligible = results.ineligible;
         this.added = results.added;
         this.updated = results.updated;
         /* Of the updated, the people who returned after being marked deleted, counted from person history (DynamoDB mode) */
@@ -391,6 +394,29 @@ class RunView {
      * deletion step), for a failed run (whose post-processing skips deletions), or for one that won't finish (whose
      * post-processing will never come: wontFinish()).
      */
+    /** Whether the run's ineligible people are known (chunks report them since the eligibility rules) */
+    get hasIneligibleCount() {
+        return !! this.ineligible && RunFormat.isNumber(this.ineligible.ineligible);
+    }
+
+    /**
+     * What became of the run's ineligible people: deactivated (also in Deactivated), not in Huron (their record marked,
+     * nothing to deactivate), failed to deactivate, and left out (never in Huron: no API call, in no other figure)
+     */
+    get ineligibleNote() {
+        if ( ! this.hasIneligibleCount) {
+            return undefined;
+        }
+        const { deactivated, notInTarget, deactivationFailed, leftOut } = this.ineligible;
+        const number = RunFormat.number;
+        return [
+            `${number(deactivated || 0)} deactivated (in Deactivated)`,
+            ...(Number(notInTarget) > 0 ? [`${number(notInTarget)} not in Huron`] : []),
+            ...(Number(deactivationFailed) > 0 ? [`${number(deactivationFailed)} failed`] : []),
+            `${number(leftOut || 0)} left out`
+        ].join(', ');
+    }
+
     get deactivationNote() {
         return this.soFar && this.status === 'INCOMPLETE' && this.population === 'person-full' && ! this.wontFinish()
             ? 'Post-processing adds deletions'
@@ -1147,6 +1173,7 @@ class RunDetailView {
             ['Updated', run.updated],
             ...(run.hasReactivationCount ? [['Reactivated', run.reactivated, 'Counted among Updated']] : []),
             ['Deactivated', run.deactivated, run.deactivationNote],
+            ...(run.hasIneligibleCount ? [['Ineligible', run.ineligible.ineligible, run.ineligibleNote]] : []),
             ['Errors', run.errors]
         ];
         const suffix = run.soFar ? ' so far' : '';
@@ -1478,6 +1505,7 @@ class RunDetailView {
             ['Succeeded', number(run.succeeded)],
             ['Failed', number(run.failed)],
             ['Skipped', number(run.skipped)],
+            ...(run.hasIneligibleCount ? [['Ineligible', `${number(run.ineligible.ineligible)}: ${run.ineligibleNote}`]] : []),
             ['Throttled requests', number(run.throttled)],
             ['Dry run', run.hasSummary ? RunFormat.yesNo(run.dryRun) : RunFormat.NONE],
             ['Bulk reset', RunFormat.yesNo(run.bulkReset)]
@@ -1600,6 +1628,13 @@ class RunDetailView {
 
     // Chunks
 
+    /** The chunk table's columns: CHUNK_COLUMNS, and Ineligible (after Updated) when any of the chunks reported it */
+    static chunkColumns(chunks) {
+        const columns = RunDetailView.CHUNK_COLUMNS;
+        const ineligible = chunks.some(chunk => RunFormat.isNumber(chunk.ineligibleCount));
+        return ineligible ? [ ...columns.slice(0, 5), ['Ineligible', 'ineligibleCount'], ...columns.slice(5) ] : columns;
+    }
+
     static get CHUNK_COLUMNS() {
         return [
             ['Records', 'totalRecords'],
@@ -1629,7 +1664,7 @@ class RunDetailView {
             return;
         }
         const run = this.run;
-        const columns = RunDetailView.CHUNK_COLUMNS;
+        const columns = RunDetailView.chunkColumns(chunks);
         const sum = key => chunks.reduce((total, chunk) => total + (Number(chunk[key]) || 0), 0);
         const missing = RunFormat.isNumber(run.chunkCount) && chunks.length < run.chunkCount
             ? `<p class="section-note">${RunFormat.number(chunks.length)} of ${RunFormat.number(run.chunkCount)} chunks reported statistics. A chunk without them was not processed, or its processor task stopped before reporting.</p>`

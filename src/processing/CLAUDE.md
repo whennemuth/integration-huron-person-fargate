@@ -18,8 +18,10 @@ processor. The phases as a whole: the project [CLAUDE.md](../../CLAUDE.md).
 - **`ProcessorCommon.ts`**: shared by both: `resolveNextChunk()`, `resolveCommonFlags()` (the run's Flags: previousStateSource,
   addons, ...), `applyTermsEndpoint()` (a simulated run's terms), `buildErrorTracker()`
   (`src/ApiErrorTracking.ts`), `resolveAddonPersonProcessor()`, `pushedChangeCounts()` (added / updated / removed
-  counted from the successful pushes), `logIntegrationResult()`, `writeTrackerStatistics()` (the chunk's
-  `STATISTICS-chunk-*` item), `computeExitCode()`, `isEcsTask()`.
+  counted from the successful pushes), `ineligibleCounts()` (the run's ineligible people, from
+  `HuronPersonIntegrationResult.ineligible`), `logIntegrationResult()`, `writeTrackerStatistics()` (the chunk's
+  `STATISTICS-chunk-*` item), `computeExitCode()`, `isEcsTask()`. Keep the processors' run result typed as
+  `HuronPersonIntegrationResult`, not core's `IntegrationResult`, or the ineligible counts are lost.
 - **`ProcessorSubscriber.ts`**: the processor subscriber Lambda; forwards chunk files' S3 event notifications to the
   processor queue, the message body unchanged from direct S3-to-SQS delivery. With `DRY_RUN=true` it forwards nothing.
 - **`TargetSimulator.ts`**: a mock landscape's stand-in for the Huron person API

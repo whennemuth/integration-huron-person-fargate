@@ -67,6 +67,14 @@ added/updated/removed) as well as its error counts.
   (those whose record changed), not the people in the chunk: people skipped as unchanged are never counted. So it
   can't measure a run's progress; the dashboard counts chunks instead (`chunksReported` ÷ METADATA `chunkCount`; see
   "Percent done" in [the dashboard's pages doc](../dashboard/docs/PAGES.md)).
+- People ineligible for the sync (integration-huron-person's `EligibilityDeltaStrategy`: no person type, or no
+  qualifying bu.edu email) are counted apart, from `HuronPersonIntegrationResult.ineligible` (`ineligibleCounts()`):
+  `ineligibleCount`, split into `ineligibleDeactivatedCount`, `ineligibleNotInTargetCount` (nobody in Huron to
+  deactivate; their record is marked deleted), `ineligibleDeactivationFailedCount` and `ineligibleLeftOutCount`
+  (never synced: no API call). The deactivations are pushes, so they are also in `totalRecords` and `removedCount`
+  and in `successCount` (deactivated) or `failureCount` (not in Huron, failed); the left out are in no other count.
+  Items written before the eligibility rules (2026-12) have none, and `sumChunkStatistics()` then gives no
+  `results.ineligible`.
 
 ## The run summary (`RUN_SUMMARY`)
 

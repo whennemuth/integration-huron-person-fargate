@@ -60,6 +60,20 @@ export type ChunkStatusCounts = {
   failed: number;
 };
 
+/**
+ * A run's people ineligible for the sync (integration-huron-person's EligibilityDeltaStrategy), summed over its
+ * chunks. Every one of them is deactivated, not in Huron, failed to deactivate, or left out. The deactivated and
+ * not-in-Huron people are also counted in processed and removed (and the not-in-Huron people in failed, as the push
+ * counts them), the failed in processed and failed; the left out in no other count (no API call).
+ */
+export type IneligibleResults = {
+  ineligible: number;
+  deactivated: number;
+  notInTarget: number;
+  deactivationFailed: number;
+  leftOut: number;
+};
+
 /** A run's record counts, summed over its chunks' IntegrationResult counts */
 export type RunResults = {
   processed: number;
@@ -69,6 +83,8 @@ export type RunResults = {
   added: number;
   updated: number;
   removed: number;
+  /** Absent when none of the run's chunks reported it (runs from before it was recorded) */
+  ineligible?: IneligibleResults;
 };
 
 /**
@@ -92,6 +108,8 @@ export type ChunkTotals = {
  */
 export const sumChunkStatistics = (chunks: StatisticsItem[]): ChunkTotals => {
   const results: RunResults = { processed: 0, succeeded: 0, failed: 0, skipped: 0, added: 0, updated: 0, removed: 0 };
+  const ineligible: IneligibleResults = { ineligible: 0, deactivated: 0, notInTarget: 0, deactivationFailed: 0, leftOut: 0 };
+  let ineligibleReported = false;
   const errorsByStatus: Record<string, number> = {};
   let totalErrors = 0;
   let throttleCount = 0;
@@ -104,6 +122,14 @@ export const sumChunkStatistics = (chunks: StatisticsItem[]): ChunkTotals => {
     results.added += chunk.addedCount ?? 0;
     results.updated += chunk.updatedCount ?? 0;
     results.removed += chunk.removedCount ?? 0;
+    if (chunk.ineligibleCount !== undefined) {
+      ineligibleReported = true;
+      ineligible.ineligible += chunk.ineligibleCount ?? 0;
+      ineligible.deactivated += chunk.ineligibleDeactivatedCount ?? 0;
+      ineligible.notInTarget += chunk.ineligibleNotInTargetCount ?? 0;
+      ineligible.deactivationFailed += chunk.ineligibleDeactivationFailedCount ?? 0;
+      ineligible.leftOut += chunk.ineligibleLeftOutCount ?? 0;
+    }
     totalErrors += chunk.totalErrors ?? 0;
     throttleCount += chunk.throttleCount ?? 0;
     for (const [status, count] of Object.entries(chunk.errorsByStatus ?? {})) {
@@ -113,6 +139,9 @@ export const sumChunkStatistics = (chunks: StatisticsItem[]): ChunkTotals => {
     if (chunk.endTimestamp && (!lastChunkAt || chunk.endTimestamp > lastChunkAt)) {
       lastChunkAt = chunk.endTimestamp;
     }
+  }
+  if (ineligibleReported) {
+    results.ineligible = ineligible;
   }
   return {
     chunksReported: chunks.length,

@@ -80,6 +80,16 @@ describe('OfflineRunReportingService', () => {
         added: sum('addedCount'), updated: sum('updatedCount')
       });
       expect(summary.totalErrors).toBe(sum('totalErrors'));
+      if (chunks.some((chunk: any) => chunk.ineligibleCount !== undefined)) {
+        expect(summary.results.ineligible).toEqual({
+          ineligible: sum('ineligibleCount'), deactivated: sum('ineligibleDeactivatedCount'),
+          notInTarget: sum('ineligibleNotInTargetCount'), deactivationFailed: sum('ineligibleDeactivationFailedCount'),
+          leftOut: sum('ineligibleLeftOutCount')
+        });
+        expect(summary.results.removed).toBe(sum('removedCount'));
+      } else {
+        expect(summary.results.ineligible).toBeUndefined();
+      }
 
       const { items: errors } = await drain(cursor => service.getRunErrors(syncRunId, { cursor, limit: 500 }));
       expect(errors).toHaveLength(summary.totalErrors);
@@ -91,10 +101,21 @@ describe('OfflineRunReportingService', () => {
         (await drain(cursor => service.getRunChanges(syncRunId, changeType, { cursor, limit: 500 }))).items.length;
       // A reactivation is an update in the summary, and REACTIVATED in person history, counted in the report
       expect(reactivated).toBe(await changes('REACTIVATED'));
+      // Deleted: the post-processor's deactivations, and the processors' (ineligible people, marked deleted)
       const expected = summary.dryRun ? [0, 0, 0] : [summary.results.added, summary.results.updated,
-        summary.deletion?.status === 'COMPLETED' ? summary.deletion.deletedCount : 0];
+        (summary.deletion?.status === 'COMPLETED' ? summary.deletion.deletedCount : 0) + summary.results.removed];
       expect([await changes('NEW'), await changes('UPDATED') + await changes('REACTIVATED'), await changes('DELETED')]).toEqual(expected);
     }
+  });
+
+  it('has a run with ineligible people, and runs from before they were counted', async () => {
+    const reports = await allReports();
+    const withIneligible = reports.filter(report => report.summary?.results.ineligible);
+    expect(withIneligible.length).toBeGreaterThan(0);
+    expect(reports.some(report => report.summary && !report.summary.results.ineligible)).toBe(true);
+    const { ineligible, removed } = withIneligible[0].summary!.results;
+    expect(ineligible!.ineligible).toBe(ineligible!.deactivated + ineligible!.notInTarget + ineligible!.deactivationFailed + ineligible!.leftOut);
+    expect(removed).toBeGreaterThanOrEqual(ineligible!.deactivated);
   });
 
   it('has runs that reactivated people, with their own change list', async () => {

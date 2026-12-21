@@ -71,6 +71,12 @@ type OfflineRunSpec = {
   reactivated?: number;
   /** People deactivated by the post-processor's deferred deletes */
   deactivated: number;
+  /**
+   * People ineligible for the sync, as the processors report them: those deactivated (also pushed: in the chunks'
+   * processed, succeeded and removed counts) and those left out (in no other count). None for runs from before the
+   * eligibility rules
+   */
+  ineligible?: { deactivated: number; leftOut: number };
   errorsByStatus: Partial<Record<typeof ERROR_STATUS_CODES[number], number>>;
   dryRun: boolean;
   bulkReset: boolean;
@@ -285,7 +291,8 @@ export class OfflineRunCatalog {
       const throttleCount = errorsByStatus[429] ?? 0;
       const failureCount = totalErrors - throttleCount;
       // As a processor reports it: only the people sent to Huron (those that changed), not everyone in the chunk
-      const totalRecords = share(spec.added, chunk) + share(spec.updated, chunk) + failureCount;
+      const ineligibleDeactivated = spec.ineligible ? share(spec.ineligible.deactivated, chunk) : 0;
+      const totalRecords = share(spec.added, chunk) + share(spec.updated, chunk) + ineligibleDeactivated + failureCount;
       return {
         integrationTimestamp: syncRunId,
         eventType: `STATISTICS-chunk-${chunkId}`,
@@ -302,7 +309,14 @@ export class OfflineRunCatalog {
         skippedCount: 0,
         addedCount: share(spec.added, chunk),
         updatedCount: share(spec.updated, chunk),
-        removedCount: 0,
+        removedCount: ineligibleDeactivated,
+        ...(spec.ineligible ? {
+          ineligibleCount: ineligibleDeactivated + share(spec.ineligible.leftOut, chunk),
+          ineligibleDeactivatedCount: ineligibleDeactivated,
+          ineligibleNotInTargetCount: 0,
+          ineligibleDeactivationFailedCount: 0,
+          ineligibleLeftOutCount: share(spec.ineligible.leftOut, chunk)
+        } : {}),
         totalErrors,
         throttleCount,
         errorsByStatus
@@ -360,7 +374,9 @@ export class OfflineRunCatalog {
     // A reactivation is pushed as an update, so the summary's updated count includes the reactivated
     const reactivated = Math.min(spec.reactivated ?? 0, spec.updated);
     const counts: Record<ChangeType, number> = {
-      NEW: spec.added, UPDATED: spec.updated - reactivated, REACTIVATED: reactivated, DELETED: spec.deactivated
+      // Deleted: the post-processor's deactivations, and the ineligible people the processors deactivated (markDeleted)
+      NEW: spec.added, UPDATED: spec.updated - reactivated, REACTIVATED: reactivated,
+      DELETED: spec.deactivated + (spec.ineligible?.deactivated ?? 0)
     };
     const count = Math.floor(counts[changeType] * recordedFraction);
     return Array.from({ length: count }, (_, n): PersonHistoryRecord => ({
@@ -462,7 +478,9 @@ export class OfflineRunCatalog {
       case 0: // The latest run: a full sync with enough errors and changes to need several pages
         return {
           syncPopulation: 'person-full', totalRecords: FULL_POPULATION, added: 130, updated: 240, deactivated: 12,
-          errorsByStatus: { 400: 40, 404: 25, 429: 120, 500: 75 }, durationMinutes: 47
+          errorsByStatus: { 400: 40, 404: 25, 429: 120, 500: 75 }, durationMinutes: 47,
+          // The first run under the eligibility rules: some people already in Huron become ineligible
+          ineligible: { deactivated: 18, leftOut: 2700 }
         };
       case 1: // Stopped part way, without being marked failed (or still running), started from Bulk sync with 8 processors
         return {
