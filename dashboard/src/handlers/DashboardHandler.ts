@@ -44,7 +44,8 @@ async function serviceConfiguration(cache: DashboardCache): Promise<Config> {
  * Supports multiple routes and operations via path-based routing
  */
 export const handler = async (event: LambdaFunctionUrlEvent): Promise<LambdaFunctionUrlResult> => {
-  console.log('Dashboard handler invoked:', JSON.stringify(event, null, 2));
+  // Never the event itself: its headers hold the sign-in cookie, which works as a login, and the origin secret
+  console.log(`Dashboard handler invoked: ${event.requestContext?.http?.method} ${event.rawPath}`);
   
   try {
     // Get request object to handle auth and origin verification

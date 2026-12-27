@@ -70,8 +70,8 @@ dashboard context types (`DashboardSettings`), including the optional `LABEL` (p
 ## Origin verification
 
 CloudFront injects a secret header in every origin request, and the Lambda (`src/handlers/OriginVerification.ts`)
-checks it (`X-Origin-Verify`) against the stored secret, answers 403 when it doesn't match, and logs the event. It is
-bypassed when `NODE_ENV=development` (local runs).
+checks it (`X-Origin-Verify`) against the stored secret, answers 403 when it doesn't match, and logs a warning (the path,
+the caller's address, and the start of a wrong value). It is bypassed outside Lambda (local runs and tests).
 
 The secret is `cf-origin-verify-` plus 32 bytes from `crypto.randomBytes`, base64url encoded (`lib/FunctionUrl.ts`),
 stored in SSM Parameter Store. A new value is made at every synth, so each dashboard deploy rotates it in the SSM

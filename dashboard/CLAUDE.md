@@ -64,6 +64,10 @@ Every route, with request and response shapes and refusal codes: [docs/API.md](d
 | `POST` / `DELETE /api/impersonation` | own `access:impersonate` / sign-in | start or stop impersonating |
 
 `RoutePermissions` (`src/authorization/RoutePermissions.ts`) is the authority for which action each route needs.
+**Never log the request event, its headers or its cookies**: the sign-in cookie works as a login until it expires, and
+`X-Origin-Verify` is the secret that keeps callers from going around CloudFront. The handler logs a request's method and
+path only; `test/DashboardRequestLogging.test.ts` checks it.
+
 **Answer JSON with `jsonResponse()`** (or `JSON_HEADERS`, `src/handlers/ResponseHeaders.ts`), never a bare
 `application/json`: the sign-in's viewer-response edge function turns exactly that into `text/html`, and a browser opening
 the route would run any markup in it ([docs/API.md](docs/API.md#response-headers)). A new `GET` route is covered by
