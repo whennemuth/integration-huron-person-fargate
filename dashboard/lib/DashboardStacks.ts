@@ -1,6 +1,7 @@
 import * as cdk from 'aws-cdk-lib/core';
 import { OriginType, ShibbolethAtEdgeConstruct } from 'shibboleth-sp-at-edge';
 import { IContext as LandscapeContext } from '../../context/IContext';
+import { BU_NameTagAspect, TaggingAspect } from '../../lib/Tagging';
 import { AuthenticatedContext, AuthenticationMode, DashboardSettings, IContext, PublicContext, toDashboardContext } from '../context/IContext';
 import { assertLandscapeHostname } from './DashboardDomain';
 import { DefaultLandscapeRedirect, planDefaultLandscapeRedirect } from './DefaultLandscapeRedirect';
@@ -43,10 +44,12 @@ export const createDashboardStack = async (app: cdk.App, landscapeContext: Lands
   assertLandscapeHostname({ landscape: resources.landscape, subdomain: context.ORIGIN?.subdomain });
   await assertSingleDefaultLandscape({ landscape: resources.landscape, isDefault: context.isDefault, region });
   const redirectPlan = context.isDefault ? await planDefaultLandscapeRedirect({ context, stackName }) : undefined;
-  const addRedirect = (stack: cdk.Stack): cdk.Stack => {
+  const addRedirectAndNames = (stack: cdk.Stack): cdk.Stack => {
     if (redirectPlan) {
       new DefaultLandscapeRedirect(stack, 'default-landscape-redirect', { plan: redirectPlan, stackName });
     }
+    // Only a Name for each resource, by its type: the other tags reach them as the stack's own (stackProps)
+    new TaggingAspect(stack).applyTags({ aspect: new BU_NameTagAspect({ Service, Function, Landscape }) });
     return stack;
   }
 
@@ -70,7 +73,7 @@ export const createDashboardStack = async (app: cdk.App, landscapeContext: Lands
         httpOrigin: dashboardStack.functionOrigin
       }
     });
-    return addRedirect(dashboardStack);
+    return addRedirectAndNames(dashboardStack);
   }
 
   if ('sharedSignIn' in context && context.sharedSignIn) {
@@ -80,5 +83,5 @@ export const createDashboardStack = async (app: cdk.App, landscapeContext: Lands
     ...(context as PublicContext),
     ORIGIN: context.ORIGIN ?? { originType: OriginType.FUNCTION_URL, httpsPort: 443, appAuthorization: false }
   };
-  return addRedirect(new PublicStack({ scope: app, stackName, context: publicContext, landscapeResources: resources, stackProps }));
+  return addRedirectAndNames(new PublicStack({ scope: app, stackName, context: publicContext, landscapeResources: resources, stackProps }));
 }

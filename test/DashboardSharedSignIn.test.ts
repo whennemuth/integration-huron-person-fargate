@@ -108,6 +108,19 @@ describe('createDashboardStack cookie settings', () => {
     expect(authCookieName).toBe(SHARED_SIGN_IN_COOKIE_NAME);
   });
 
+  it('names the resources of its stack by type, adding no other tag', async () => {
+    const app = new App({ context: { 'aws:cdk:bundling-stacks': [] } });
+    const stack = await createDashboardStack(app, makeLandscape(makeDashboard()));
+    const template = Template.fromStack(stack!);
+    const tagsOf = (type: string) => Object.values(template.findResources(type)).map(({ Properties }) => Properties.Tags);
+    const { Service, Function } = makeLandscape(makeDashboard()).TAGS;
+    for (const [type, id] of [['AWS::Lambda::Function', 'lambda'], ['AWS::DynamoDB::Table', 'dynamodbtbl'], ['AWS::IAM::Role', 'role']]) {
+      const tags = tagsOf(type);
+      expect(tags.length).toBeGreaterThan(0);
+      tags.forEach(list => expect(list).toEqual([{ Key: 'Name', Value: `${Service}-${Function}-mock-${id}` }]));
+    }
+  });
+
   it('keeps the host-only default cookie for a landscape without sharedSignIn', async () => {
     const { shibContext, authCookieName } = await synth(makeDashboard());
     expect(shibContext.SHIBBOLETH.cookieDomain).toBeUndefined();
