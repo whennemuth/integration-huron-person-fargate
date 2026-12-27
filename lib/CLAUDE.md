@@ -29,7 +29,9 @@ project [CLAUDE.md](../CLAUDE.md); deployment steps in [docs/CDK_DEPLOYMENT.md](
 - **`SubscribingLambdas.ts`**: the Lambdas triggered by events: the chunker subscriber (a file in the input bucket, the
   EventBridge schedule, or an event from the dashboard), the processor subscriber (chunk files) and the post-processor
   subscriber (delta chunk files).
-- **`Tagging.ts`**: tags applied to the stack and its resources.
+- **`Tagging.ts`**: tags applied to the pipeline and network stacks and their resources, with a `Name` by resource type
+  (BU's standard types, then supplemental ones such as Lambdas, tables, queues and secrets). The dashboard's stack doesn't
+  use it: it gets the context's `TAGS` as stack tags, and no `Name`.
 - **`SingletonPlacement.ts`** (`SingletonPlacementAspect.applyTo(app)` in `bin/App.ts`): CDK creates some helpers once
   per stack, on the stack itself (the bucket notifications handler, the `autoDeleteObjects`, cross-region reader and
   `BucketDeployment` providers), so the CloudFormation console's resource tree showed them at the top under long ids.

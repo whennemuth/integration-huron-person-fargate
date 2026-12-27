@@ -10,6 +10,10 @@ import { CfnSecurityGroup, SecurityGroup } from 'aws-cdk-lib/aws-ec2';
 import { IContext } from '../context/IContext';
 import { NETWORK_STACK_NAME, NetworkLayout, NetworkParameters, NetworkStack } from '../lib/NetworkStack';
 import { BU_NameTagAspect } from '../lib/Tagging';
+import { CfnTable } from 'aws-cdk-lib/aws-dynamodb';
+import { CfnLogGroup } from 'aws-cdk-lib/aws-logs';
+import { CfnSecret } from 'aws-cdk-lib/aws-secretsmanager';
+import { CfnQueue } from 'aws-cdk-lib/aws-sqs';
 
 const context = {
   STACK_ID: 'huron-person-fargate-processor',
@@ -147,5 +151,22 @@ describe('BU_NameTagAspect', () => {
   it("names a resource Service-Function-Landscape-<type>, leaving out a landscape a stack doesn't have", () => {
     expect(nameOf({ Service: 'svc', Function: 'fn', Landscape: 'staging' })).toBe('svc-fn-staging-sg');
     expect(nameOf({ Service: 'svc', Function: 'fn' })).toBe('svc-fn-sg');
+  });
+
+  it("names the types BU's standard doesn't list too, and keeps its name for those it does", () => {
+    const stack = new Stack(new App(), 'TagStack');
+    const resources = {
+      queue: new CfnQueue(stack, 'Queue'),
+      table: new CfnTable(stack, 'Table', { keySchema: [{ attributeName: 'pk', keyType: 'HASH' }] }),
+      secret: new CfnSecret(stack, 'Secret'),
+      logs: new CfnLogGroup(stack, 'Logs')
+    };
+    Aspects.of(stack).add(new BU_NameTagAspect({ Service: 'svc', Function: 'fn', Landscape: 'staging' }));
+    const template = Template.fromStack(stack).toJSON().Resources;
+    const names = Object.fromEntries(Object.entries(resources).map(([kind, resource]) =>
+      [kind, template[stack.getLogicalId(resource)].Properties.Tags?.find((tag: any) => tag.Key === 'Name')?.Value]));
+    expect(names).toEqual({
+      queue: 'svc-fn-staging-sqs', table: 'svc-fn-staging-dynamodbtbl', secret: 'svc-fn-staging-secretsmgrsecret', logs: 'svc-fn-staging-cwloggroup'
+    });
   });
 });

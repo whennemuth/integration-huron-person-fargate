@@ -115,6 +115,7 @@ export class BU_NameTagAspect implements IAspect {
       'AWS::CloudWatchLogs::LogGroup': 'cwloggroup',
     };
     
-    return mappings[resourceType];
+    // BU's mappings first, then the supplemental ones
+    return mappings[resourceType] ?? othermappings[resourceType];
   }
 } 
