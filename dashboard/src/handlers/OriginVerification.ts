@@ -4,6 +4,7 @@
 
 import { isRunningInLambda } from '../Utils';
 import { LambdaFunctionUrlEvent, LambdaFunctionUrlResult } from './DashboardTypes';
+import { JSON_HEADERS } from './ResponseHeaders';
 
 export interface OriginVerificationResult {
   isValid: boolean;
@@ -51,9 +52,7 @@ export class OriginHeader {
         isValid: false,
         errorResponse: {
           statusCode: 500,
-          headers: {
-            'Content-Type': 'application/json',
-          },
+          headers: JSON_HEADERS,
           body: JSON.stringify({
             error: 'Server configuration error',
             message: 'Origin verification not configured'
@@ -75,9 +74,7 @@ export class OriginHeader {
         isValid: false,
         errorResponse: {
           statusCode: 403,
-          headers: {
-            'Content-Type': 'application/json',
-          },
+          headers: JSON_HEADERS,
           body: JSON.stringify({
             error: 'Access Denied',
             message: 'Direct access not allowed'
@@ -98,9 +95,7 @@ export class OriginHeader {
         isValid: false,
         errorResponse: {
           statusCode: 403,
-          headers: {
-            'Content-Type': 'application/json',
-          },
+          headers: JSON_HEADERS,
           body: JSON.stringify({
             error: 'Access Denied',
             message: 'Invalid origin verification'

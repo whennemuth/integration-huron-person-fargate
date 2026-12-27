@@ -5,6 +5,29 @@ and refusal codes. Every `/api` route but `/api/me` needs an action of the signe
 without it ([AUTHORIZATION.md](AUTHORIZATION.md)). Read this when adding or changing a route, or when a page gets an
 answer it doesn't expect.
 
+## Response headers
+
+Every `/api` answer, refusals and origin verification's included, is sent as `application/json; charset=utf-8`, and the
+pages as `text/html; charset=utf-8`, both with `X-Content-Type-Options: nosniff` (`src/handlers/ResponseHeaders.ts`).
+
+**The charset is needed.** Deployed, the sign-in's viewer-response edge function (shibboleth-sp-at-edge) turns a
+Content-Type of exactly `application/json` into `text/html`, so a browser opening the route itself (not the page, which
+fetches it) would run any markup in the answer. CloudFront calls that function only for answers below 400. The `GET`
+answers below can carry text that a user or another system supplied:
+
+| Route | Text | From |
+|---|---|---|
+| `/api/audit` | `target`, `detail` | the body of any audited request, a refused one's target included, so anyone who can sign in, with or without a role |
+| `/api/me`, `/api/access/assignments[/{person}]` | names and mail | the IdP's claims |
+| `/api/runs?include=report`, `/api/runs/{syncRunId}/summary`, `/errors` | error messages, who started a run | the source API, Huron and AWS; the sign-in token |
+| `/api/bulk-sync`, `/api/bulk-schedule`, `/api/mock-landscape/reset` | who started or changed something, error messages | the sign-in token, AWS |
+| `/api/landscapes` | labels and addresses | the landscape registry (each stack's context, or a parameter made by hand) |
+
+`/api/runs` without `include`, `/api/capabilities`, `/api/access/roles`, `/api/status` (whose health checks aren't
+written yet) and a run's `/chunks` and `/changes` answer with IDs, times, counts, hashes and built-in text only.
+
+Tests: `test/DashboardResponseHeaders.test.ts` passes each route's headers through the package's built edge function.
+
 ## Dashboard and access
 
 - `GET /dashboard` - the dashboard page, with inline assets.
