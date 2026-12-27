@@ -66,6 +66,8 @@ request arrives signed in as `USER_PRINCIPAL` without an IdP.
   and `eduPersonPrincipalName`, `mail`, `givenName`, `sn` from `USER_EPPN`, `USER_MAIL`, `USER_GIVEN_NAME`,
   `USER_SURNAME`). The top bar shows the user.
 - `/logout` is answered locally with a page saying the local user can't sign out.
+- Nothing stands in for the viewer-response edge function, which changes a bare `application/json` to `text/html`, so a
+  local run can't show that; `test/DashboardResponseHeaders.test.ts` does ([API.md](API.md#response-headers)).
 - Offline, with no Lambda to take them from, placeholder login/logout header names are set.
 - The launcher passes `LOCAL_SIGN_IN=true` in the environment, so each watch restart puts it back in front of the
   handler. `LocalServer.ts` takes it through `startLocalServer({ requestDecorator })` (`LocalRequestDecorator`:

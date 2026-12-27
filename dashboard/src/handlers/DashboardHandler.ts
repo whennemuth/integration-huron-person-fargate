@@ -6,6 +6,7 @@ import { TemplateService } from '../services/TemplateService';
 import { DashboardCache } from './DashboardCache';
 import { LambdaFunctionUrlEvent, LambdaFunctionUrlResult } from './DashboardTypes';
 import { OriginHeader } from './OriginVerification';
+import { HTML_HEADERS, JSON_HEADERS } from './ResponseHeaders';
 import { CrudOperation, Status } from 'integration-core';
 import { BulkScheduleRequestBody, BulkSyncRequestBody, LandscapeListing, PersonSyncResult } from '../services/ServiceTypes';
 import { BulkSync, BulkSyncError } from '../services/BulkSync';
@@ -58,9 +59,9 @@ export const handler = async (event: LambdaFunctionUrlEvent): Promise<LambdaFunc
 
     // Verify authentication if required
     if ( ! request.isAuthenticated && path.startsWith('/api/')) {
-      return createResponse(400, 'application/json', JSON.stringify({ 
+      return jsonResponse(400, {
         error: 'Request is not authenticated. Requires valid JWT token.' 
-      }));
+      });
     }
 
     // Authorization (authorization-plan.md, decision 7): one gate before routing, deny by default
@@ -112,10 +113,10 @@ const withCookies = (response: LambdaFunctionUrlResult, access: RequestAccess): 
     ? { ...response, headers: { ...response.headers, 'Set-Cookie': access.setCookies[0] } }
     : response;
 
-const internalError = (error: unknown): LambdaFunctionUrlResult => createResponse(500, 'application/json', JSON.stringify({
+const internalError = (error: unknown): LambdaFunctionUrlResult => jsonResponse(500, {
   error: 'Internal Server Error',
   message: error instanceof Error ? error.message : 'Unknown error'
-}));
+});
 
 /** Answer a request the gate let through */
 async function route(request: Request, access: RequestAccess, audit: AuditTrail): Promise<LambdaFunctionUrlResult> {
@@ -214,7 +215,7 @@ async function route(request: Request, access: RequestAccess, audit: AuditTrail)
       if (path.startsWith('/api/access/assignments/')) {
         return await handleAccess(request, access, audit);
       }
-      return createResponse(404, 'text/html', '<h1>404 - Page Not Found</h1>');
+      return createResponse(404, HTML_HEADERS, '<h1>404 - Page Not Found</h1>');
   }
 }
 
@@ -251,10 +252,10 @@ async function renderDashboard(request: Request, activeTab: string | undefined, 
     };
     
     const html = Mustache.render(template, data, partials);
-    return createResponse(200, 'text/html', html);
+    return createResponse(200, HTML_HEADERS, html);
   } catch (error) {
     console.error('Error rendering dashboard:', error);
-    return createResponse(500, 'text/html', '<h1>Error Loading Dashboard</h1>');
+    return createResponse(500, HTML_HEADERS, '<h1>Error Loading Dashboard</h1>');
   }
 }
 
@@ -282,10 +283,10 @@ async function renderLoginPage(): Promise<LambdaFunctionUrlResult> {
     };
     
     const html = Mustache.render(template, data);
-    return createResponse(200, 'text/html', html);
+    return createResponse(200, HTML_HEADERS, html);
   } catch (error) {
     console.error('Error rendering login page:', error);
-    return createResponse(500, 'text/html', '<h1>Error Loading Login Page</h1>');
+    return createResponse(500, HTML_HEADERS, '<h1>Error Loading Login Page</h1>');
   }
 }
 
@@ -295,14 +296,14 @@ async function renderLoginPage(): Promise<LambdaFunctionUrlResult> {
 async function handlePersonLookup(params: { requestBody: string | null, cache: DashboardCache }): Promise<LambdaFunctionUrlResult> {
   const { requestBody, cache } = params;
   if (!requestBody) {
-    return createResponse(400, 'application/json', JSON.stringify({ error: 'Request body required' }));
+    return jsonResponse(400, { error: 'Request body required' });
   }
 
   try {
     const { personId, system, searchType, firstName, lastName } = JSON.parse(requestBody);
     
     if (!personId) {
-      return createResponse(400, 'application/json', JSON.stringify({ error: 'personId is required' }));
+      return jsonResponse(400, { error: 'personId is required' });
     }
 
     const config = await serviceConfiguration(cache);
@@ -316,13 +317,13 @@ async function handlePersonLookup(params: { requestBody: string | null, cache: D
       personId, system, searchType, firstName, lastName
     });
 
-    return createResponse(200, 'application/json', JSON.stringify(personLookupResult));
+    return jsonResponse(200, personLookupResult);
   } catch (error) {
     console.error('Error in person lookup:', error);
-    return createResponse(500, 'application/json', JSON.stringify({ 
+    return jsonResponse(500, {
       error: 'Lookup failed', 
       message: error instanceof Error ? error.message : 'Unknown error' 
-    }));
+    });
   }
 }
 
@@ -337,7 +338,7 @@ async function handlePersonLookup(params: { requestBody: string | null, cache: D
 async function handlePersonSyncPreview(params: { requestBody: string | null, cache: DashboardCache }): Promise<LambdaFunctionUrlResult> {
   const { requestBody, cache } = params;
   if (!requestBody) {
-    return createResponse(400, 'application/json', JSON.stringify({ error: 'Request body required' }));
+    return jsonResponse(400, { error: 'Request body required' });
   }
 
   try {
@@ -345,9 +346,9 @@ async function handlePersonSyncPreview(params: { requestBody: string | null, cac
 
     // Make sure buid is provided
     if (!buid) {
-      return createResponse(400, 'application/json', JSON.stringify({ 
+      return jsonResponse(400, {
         error: 'BUID is required' 
-      }));
+      });
     }
 
     let crudOperation: CrudOperation | undefined = undefined;
@@ -356,9 +357,9 @@ async function handlePersonSyncPreview(params: { requestBody: string | null, cac
     if(operation) {
       const validOperations = Object.values(CrudOperation);
       if (!validOperations.includes(operation)) {
-        return createResponse(400, 'application/json', JSON.stringify({ 
+        return jsonResponse(400, {
           error: `Invalid operation. Must be one of: ${validOperations.join(', ')}`
-        }));
+        });
       }
       crudOperation = operation as CrudOperation;
     }
@@ -366,14 +367,14 @@ async function handlePersonSyncPreview(params: { requestBody: string | null, cac
     const config = await serviceConfiguration(cache);
     const personSyncService = ServiceProvider.getPersonSyncService(config);
     const pushRequest = await personSyncService.preview(buid, crudOperation);
-    return createResponse(200, 'application/json', JSON.stringify(pushRequest));
+    return jsonResponse(200, pushRequest);
 
   } catch (error) {
     console.error('Error in person sync preview:', error);
-    return createResponse(500, 'application/json', JSON.stringify({ 
+    return jsonResponse(500, {
       error: 'Person sync preview failed', 
       message: error instanceof Error ? error.message : 'Unknown error' 
-    }));
+    });
   }
 }
 
@@ -390,7 +391,7 @@ async function handlePersonSyncPreview(params: { requestBody: string | null, cac
 async function handlePersonSyncPreviewExperiment(params: { requestBody: string | null, cache: DashboardCache }): Promise<LambdaFunctionUrlResult> {
   const { requestBody, cache } = params;
   if (!requestBody) {
-    return createResponse(400, 'application/json', JSON.stringify({ error: 'Request body required' }));
+    return jsonResponse(400, { error: 'Request body required' });
   }
 
   try {
@@ -398,9 +399,9 @@ async function handlePersonSyncPreviewExperiment(params: { requestBody: string |
 
     // Make sure personJson is provided
     if (!personJson) {
-      return createResponse(400, 'application/json', JSON.stringify({ 
+      return jsonResponse(400, {
         error: 'personJson is required' 
-      }));
+      });
     }
     
     // Make sure personJson is valid JSON
@@ -408,22 +409,22 @@ async function handlePersonSyncPreviewExperiment(params: { requestBody: string |
     try {
       parsedPerson = JSON.parse(personJson);
     } catch {
-      return createResponse(400, 'application/json', JSON.stringify({ 
+      return jsonResponse(400, {
         error: 'personJson must be valid JSON' 
-      }));
+      });
     }
 
     const config = await serviceConfiguration(cache);
     const personSyncService = ServiceProvider.getPersonSyncService(config);
     const pushRequest = await personSyncService.previewExperiment(buid, [ parsedPerson ]);
-    return createResponse(200, 'application/json', JSON.stringify(pushRequest));
+    return jsonResponse(200, pushRequest);
     
   } catch (error) {
     console.error('Error in person sync preview experiment:', error);
-    return createResponse(500, 'application/json', JSON.stringify({ 
+    return jsonResponse(500, {
       error: 'Person sync preview experiment failed', 
       message: error instanceof Error ? error.message : 'Unknown error' 
-    }));
+    });
   }
 
 }
@@ -433,16 +434,16 @@ async function handlePersonSyncPreviewExperiment(params: { requestBody: string |
 async function handlePersonSync(params: { requestBody: string | null, cache: DashboardCache }): Promise<LambdaFunctionUrlResult> {
   const { requestBody, cache } = params;
   if (!requestBody) {
-    return createResponse(400, 'application/json', JSON.stringify({ error: 'Request body required' }));
+    return jsonResponse(400, { error: 'Request body required' });
   }
 
   try {
     const { personId, operation, hrn } = JSON.parse(requestBody);
     
     if (!personId || !operation) {
-      return createResponse(400, 'application/json', JSON.stringify({ 
+      return jsonResponse(400, {
         error: 'personId and operation are required' 
-      }));
+      });
     }
     
     const crudOperation = operation as CrudOperation;
@@ -450,19 +451,19 @@ async function handlePersonSync(params: { requestBody: string | null, cache: Das
     const personSyncService = ServiceProvider.getPersonSyncService(config);
     const syncResult: PersonSyncResult = await personSyncService.sync(personId, crudOperation, hrn);
     if(!areTheSame(syncResult.status, Status.SUCCESS)) {
-      return createResponse(500, 'application/json', JSON.stringify({ 
+      return jsonResponse(500, {
         error: 'Person sync failed', 
         message: syncResult.details || 'Unknown error during synchronization'
-      }));
+      });
     }
-    return createResponse(200, 'application/json', JSON.stringify(syncResult));
+    return jsonResponse(200, syncResult);
 
   } catch (error) {
     console.error('Error in person sync:', error);
-    return createResponse(500, 'application/json', JSON.stringify({ 
+    return jsonResponse(500, {
       error: 'Person sync failed', 
       message: error instanceof Error ? error.message : 'Unknown error' 
-    }));
+    });
   }
 }
 
@@ -650,13 +651,13 @@ async function getSystemStatus(): Promise<LambdaFunctionUrlResult> {
     const systemStatusService = ServiceProvider.getSystemStatusService();
     const status = await systemStatusService.getStatus();
 
-    return createResponse(200, 'application/json', JSON.stringify(status));
+    return jsonResponse(200, status);
   } catch (error) {
     console.error('Error getting system status:', error);
-    return createResponse(500, 'application/json', JSON.stringify({ 
+    return jsonResponse(500, {
       error: 'Failed to retrieve status', 
       message: error instanceof Error ? error.message : 'Unknown error' 
-    }));
+    });
   }
 }
 
@@ -943,17 +944,17 @@ async function recordProfile(access: RequestAccess): Promise<void> {
 }
 
 function jsonResponse(statusCode: number, body: unknown): LambdaFunctionUrlResult {
-  return createResponse(statusCode, 'application/json', JSON.stringify(body));
+  return createResponse(statusCode, JSON_HEADERS, JSON.stringify(body));
 }
 
 /**
  * Helper function to create standardized Lambda Function URL responses
  */
-function createResponse(statusCode: number, contentType: string, body: string): LambdaFunctionUrlResult {
+function createResponse(statusCode: number, contentHeaders: typeof JSON_HEADERS | typeof HTML_HEADERS, body: string): LambdaFunctionUrlResult {
   return {
     statusCode,
     headers: {
-      'Content-Type': contentType,
+      ...contentHeaders,
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Headers': 'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token',
       'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS'

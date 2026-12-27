@@ -64,6 +64,10 @@ Every route, with request and response shapes and refusal codes: [docs/API.md](d
 | `POST` / `DELETE /api/impersonation` | own `access:impersonate` / sign-in | start or stop impersonating |
 
 `RoutePermissions` (`src/authorization/RoutePermissions.ts`) is the authority for which action each route needs.
+**Answer JSON with `jsonResponse()`** (or `JSON_HEADERS`, `src/handlers/ResponseHeaders.ts`), never a bare
+`application/json`: the sign-in's viewer-response edge function turns exactly that into `text/html`, and a browser opening
+the route would run any markup in it ([docs/API.md](docs/API.md#response-headers)). A new `GET` route is covered by
+`test/DashboardResponseHeaders.test.ts` once it is in `RoutePermissions.ROUTES`; add one under a prefix by hand.
 Errors are `{ error, code }`: `ReportingError` → 400 (`RUN_LIST_UNAVAILABLE` → 503), `BulkSyncError` →
 400/403/409/503, `ScheduleError` → 400/404/409 (with `errors` and `conflict`), anything else `500 { error, message }`.
 
@@ -223,8 +227,9 @@ history and Overview: [docs/PAGES.md](docs/PAGES.md). Bulk sync and the launch f
 `ServiceProvider.ts`, add an offline implementation to `OfflineServices.ts`, add a handler method in
 `DashboardHandler.ts`, and route it (with its action in `RoutePermissions`).
 
-**A route**: add the handler in `src/handlers/DashboardHandler.ts`, update `src/LocalServer.ts` for local development,
-add a Mustache template if needed (`templates/`), and run `npm run dashboard:build:templates`.
+**A route**: add the handler in `src/handlers/DashboardHandler.ts` (answering with `jsonResponse()`), update
+`src/LocalServer.ts` for local development, add a Mustache template if needed (`templates/`), and run
+`npm run dashboard:build:templates`.
 
 **Inline assets**:
 1. Modify CSS/JS in `public/`, then run `npm run dashboard:build:templates` to minify and embed them into
