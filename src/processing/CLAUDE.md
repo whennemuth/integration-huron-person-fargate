@@ -50,3 +50,5 @@ processor. The phases as a whole: the project [CLAUDE.md](../../CLAUDE.md).
 - How many processors run is the processor service's maximum, which every run start sets
   ([docs/RUN_START.md](../../docs/RUN_START.md)); Huron throttles them above a point (429s, tracked by
   `ApiErrorTracking`).
+- **A Huron outage (5xx, timeout) is not throttling**: retried a few times, never for a create, and after several people
+  in a row are lost the rest of the chunk is left to a later run ([docs/TARGET_OUTAGES.md](../../docs/TARGET_OUTAGES.md)).

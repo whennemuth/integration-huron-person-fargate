@@ -12,6 +12,7 @@ import {
   DEFAULT_RETRY_STRATEGY,
   AGGRESSIVE_RETRY_STRATEGY,
   THROTTLING_ONLY_RETRY_STRATEGY,
+  THROTTLING_AND_OUTAGES_RETRY_STRATEGY,
 } from '../src/ApiErrorRetryStrategy';
 
 describe('RetryStrategy', () => {
@@ -333,6 +334,66 @@ describe('RetryStrategy', () => {
       expect(console.error).toHaveBeenCalledWith(
         expect.stringContaining('429')
       );
+    });
+  });
+
+  describe('requests that are not repeatable (creates)', () => {
+    const allCodes = new RetryStrategy({ maxRetries: 3 });
+
+    it.each([
+      [{ response: { status: 429 } }, true],
+      [{ code: 'ECONNREFUSED' }, true],
+      [{ code: 'ENOTFOUND' }, true],
+      [{ response: { status: 500 } }, false],
+      [{ response: { status: 504 } }, false],
+      [{ code: 'ETIMEDOUT' }, false],
+      [{ code: 'ECONNABORTED', message: 'timeout of 30000ms exceeded' }, false],
+    ])('%j is retried: %s', (error, expected) => {
+      expect(allCodes.shouldRetry(error, 0, false)).toBe(expected);
+      expect(allCodes.shouldRetry(error, 0)).toBe(true);
+    });
+
+    it('a custom predicate cannot override it', () => {
+      const strategy = new RetryStrategy({ shouldRetryPredicate: () => true });
+      expect(strategy.shouldRetry({ response: { status: 500 } }, 0, false)).toBe(false);
+    });
+
+    it('executeWithRetry sends such a request once', async () => {
+      jest.spyOn(console, 'error').mockImplementation();
+      const error = { response: { status: 504 }, message: 'Gateway Timeout' };
+      const fn = jest.fn().mockRejectedValue(error);
+      await expect(allCodes.executeWithRetry(fn, 'POST /persons', { repeatable: false })).rejects.toBe(error);
+      expect(fn).toHaveBeenCalledTimes(1);
+      jest.restoreAllMocks();
+    });
+  });
+
+  describe('THROTTLING_AND_OUTAGES_RETRY_STRATEGY', () => {
+    const strategy = THROTTLING_AND_OUTAGES_RETRY_STRATEGY;
+
+    it('retries a 5xx or a timeout fewer times than throttling', () => {
+      const outages = [{ response: { status: 500 } }, { response: { status: 504 } }, { code: 'ECONNABORTED', message: 'timeout' }];
+      outages.forEach(error => {
+        expect(strategy.shouldRetry(error, 2)).toBe(true);
+        expect(strategy.shouldRetry(error, 3)).toBe(false);
+      });
+      expect(strategy.shouldRetry({ response: { status: 429 } }, 4)).toBe(true);
+      expect(strategy.shouldRetry({ response: { status: 429 } }, 5)).toBe(false);
+      expect(strategy.shouldRetry({ response: { status: 404 } }, 0)).toBe(false);
+    });
+
+    it('always waits at least a second', () => {
+      const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+      expect(strategy.calculateDelay(0)).toBe(1000);
+      random.mockReturnValue(1);
+      expect(strategy.calculateDelay(0)).toBe(2000);
+      expect(strategy.calculateDelay(1)).toBe(4000);
+      random.mockRestore();
+    });
+
+    it('is what the type names', () => {
+      const json = JSON.stringify({ retryStrategyType: RetryStrategyType.THROTTLING_AND_OUTAGES });
+      expect(getRetryStrategy(json)).toBe(strategy);
     });
   });
 

@@ -65,7 +65,7 @@
       "memoryReservationMiB": 1024,
       "logRetentionDays": 90,
       "retries": {
-        "retryStrategyType": "THROTTLING_ONLY"
+        "retryStrategyType": "THROTTLING_AND_OUTAGES"
       }
     },
     "postProcessorTaskDefinition": {

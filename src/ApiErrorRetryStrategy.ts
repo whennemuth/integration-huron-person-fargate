@@ -7,6 +7,7 @@
  * - Max retries: Configurable limit to prevent infinite loops
  * - Max delay cap: Prevents excessive wait times
  * - Retry conditions: Configurable logic for when to retry (e.g., 429, 5xx errors)
+ * - A request that isn't repeatable (a create) is retried only when the target can't have acted on it
  * 
  * Use Cases:
  * - 429 throttling: Retry with backoff until rate limit resets
@@ -41,11 +42,11 @@
  * - With maxDelayMs=5000, attempt 2+ capped at 0-5000ms
  */
 
-import { ApiRetryStrategy } from 'integration-huron-person';
+import { ApiRetryOptions, ApiRetryStrategy } from 'integration-huron-person';
 
 export type RetryStrategyConfig = {
   retryStrategyOptions?: RetryStrategyOptions;
-  retryStrategyType?: RetryStrategyType; // Optional string to specify which retry strategy to use (e.g., 'DEFAULT', 'AGGRESSIVE', 'THROTTLING_ONLY')
+  retryStrategyType?: RetryStrategyType; // Optional string to specify which retry strategy to use (e.g., 'DEFAULT', 'AGGRESSIVE', 'THROTTLING_ONLY', 'THROTTLING_AND_OUTAGES')
 };
 
 export interface RetryStrategyOptions {
@@ -61,6 +62,15 @@ export interface RetryStrategyOptions {
   /** Maximum delay in milliseconds to cap exponential growth (default: 30000 = 30s) */
   maxDelayMs?: number;
   
+  /** Minimum delay in milliseconds, which jitter can't go below (default: 0) */
+  minDelayMs?: number;
+
+  /**
+   * Maximum number of retry attempts when the target is in trouble (a 5xx, or a timeout) rather than throttling.
+   * Such a request can take the target's whole timeout to fail, each time. (default: maxRetries)
+   */
+  maxOutageRetries?: number;
+  
   /** HTTP status codes that should trigger a retry (default: [429, 500, 502, 503, 504]) */
   retryableStatusCodes?: number[];
   
@@ -71,7 +81,8 @@ export interface RetryStrategyOptions {
 export enum RetryStrategyType {
   DEFAULT = 'DEFAULT',
   AGGRESSIVE = 'AGGRESSIVE',
-  THROTTLING_ONLY = 'THROTTLING_ONLY'
+  THROTTLING_ONLY = 'THROTTLING_ONLY',
+  THROTTLING_AND_OUTAGES = 'THROTTLING_AND_OUTAGES'
 }
 
 export class RetryStrategy implements ApiRetryStrategy {
@@ -79,6 +90,8 @@ export class RetryStrategy implements ApiRetryStrategy {
   private readonly baseDelayMs: number;
   private readonly exponentialBase: number;
   private readonly maxDelayMs: number;
+  private readonly minDelayMs: number;
+  private readonly maxOutageRetries: number;
   private readonly retryableStatusCodes: Set<number>;
   private readonly shouldRetryPredicate?: (error: any, attemptNumber: number) => boolean;
 
@@ -87,6 +100,8 @@ export class RetryStrategy implements ApiRetryStrategy {
     this.baseDelayMs = options.baseDelayMs ?? 1000;
     this.exponentialBase = options.exponentialBase ?? 2;
     this.maxDelayMs = options.maxDelayMs ?? 30000;
+    this.minDelayMs = options.minDelayMs ?? 0;
+    this.maxOutageRetries = options.maxOutageRetries ?? this.maxRetries;
     this.retryableStatusCodes = new Set(options.retryableStatusCodes ?? [429, 500, 502, 503, 504]);
     this.shouldRetryPredicate = options.shouldRetryPredicate;
   }
@@ -95,11 +110,17 @@ export class RetryStrategy implements ApiRetryStrategy {
    * Determine if an error should trigger a retry attempt
    * @param error - The error object from axios or other HTTP client
    * @param attemptNumber - Current attempt number (0-indexed)
+   * @param repeatable - False for a request that must not be sent again once the target may have acted on it: a
+   *   create that got a 5xx or timed out may still have created its record
    * @returns true if the error is retryable, false otherwise
    */
-  public shouldRetry(error: any, attemptNumber: number): boolean {
+  public shouldRetry(error: any, attemptNumber: number, repeatable: boolean = true): boolean {
     // Check attempt limit
-    if (attemptNumber >= this.maxRetries) {
+    if (attemptNumber >= (this.isOutage(error) ? this.maxOutageRetries : this.maxRetries)) {
+      return false;
+    }
+
+    if (!repeatable && !this.isRefused(error)) {
       return false;
     }
 
@@ -127,6 +148,16 @@ export class RetryStrategy implements ApiRetryStrategy {
     return false;
   }
 
+  /** The target is in trouble, rather than throttling: it answered with a 5xx, or not in time */
+  private isOutage(error: any): boolean {
+    return error?.response?.status >= 500 || error?.code === 'ETIMEDOUT' || error?.code === 'ECONNABORTED';
+  }
+
+  /** The target can't have acted on the request: it was throttled, or never reached the target */
+  private isRefused(error: any): boolean {
+    return error?.response?.status === 429 || error?.code === 'ECONNREFUSED' || error?.code === 'ENOTFOUND';
+  }
+
   /**
    * Calculate delay for the current attempt using exponential backoff with full jitter
    * @param attemptNumber - Current attempt number (0-indexed)
@@ -139,9 +170,10 @@ export class RetryStrategy implements ApiRetryStrategy {
     // Cap at maxDelay
     const cappedDelay = Math.min(exponentialDelay, this.maxDelayMs);
     
-    // Apply full jitter: random value between 0 and cappedDelay
+    // Apply full jitter: random value between minDelay (0 unless configured) and cappedDelay
     // This spreads out retry attempts to prevent thundering herd
-    const jitteredDelay = Math.random() * cappedDelay;
+    const minDelay = Math.min(this.minDelayMs, cappedDelay);
+    const jitteredDelay = minDelay + Math.random() * (cappedDelay - minDelay);
     
     return Math.floor(jitteredDelay);
   }
@@ -160,9 +192,10 @@ export class RetryStrategy implements ApiRetryStrategy {
    * Execute a function with automatic retry logic
    * @param fn - Async function to execute
    * @param context - Optional context string for logging
+   * @param options - repeatable: see shouldRetry()
    * @returns Result of the function
    */
-  public async executeWithRetry<T>(fn: () => Promise<T>, context?: string): Promise<T> {
+  public async executeWithRetry<T>(fn: () => Promise<T>, context?: string, options?: ApiRetryOptions): Promise<T> {
     let lastError: any;
     
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
@@ -171,7 +204,7 @@ export class RetryStrategy implements ApiRetryStrategy {
       } catch (error: any) {
         lastError = error;
         
-        const shouldRetry = this.shouldRetry(error, attempt);
+        const shouldRetry = this.shouldRetry(error, attempt, options?.repeatable);
         const statusCode = error?.response?.status || 'unknown';
         
         if (context) {
@@ -238,12 +271,14 @@ export const getRetryStrategy = (retriesJSON: string | undefined): RetryStrategy
       return new RetryStrategy(retryStrategyOptions);
     }
     else if ( retryStrategyType && typeof retryStrategyType === 'string') {
-      const { AGGRESSIVE, DEFAULT, THROTTLING_ONLY } = RetryStrategyType
+      const { AGGRESSIVE, DEFAULT, THROTTLING_ONLY, THROTTLING_AND_OUTAGES } = RetryStrategyType
       switch (retryStrategyType) {
         case AGGRESSIVE:
           return AGGRESSIVE_RETRY_STRATEGY;
         case THROTTLING_ONLY:
           return THROTTLING_ONLY_RETRY_STRATEGY;
+        case THROTTLING_AND_OUTAGES:
+          return THROTTLING_AND_OUTAGES_RETRY_STRATEGY;
         case DEFAULT:
           return DEFAULT_RETRY_STRATEGY;
         default:
@@ -293,4 +328,18 @@ export const THROTTLING_ONLY_RETRY_STRATEGY = new RetryStrategy({
   exponentialBase: 2,
   maxDelayMs: 60000,
   retryableStatusCodes: [429], // Only retry on throttling errors
+});
+
+/**
+ * For pushes to Huron: throttling retried as THROTTLING_ONLY does, and also a 5xx, a few times. The target client opens a
+ * new connection for each attempt, without which a retry can go on failing (docs/TARGET_OUTAGES.md).
+ */
+export const THROTTLING_AND_OUTAGES_RETRY_STRATEGY = new RetryStrategy({
+  maxRetries: 5,
+  maxOutageRetries: 3,
+  baseDelayMs: 2000,
+  minDelayMs: 1000,
+  exponentialBase: 2,
+  maxDelayMs: 60000,
+  retryableStatusCodes: [429, 500, 502, 503, 504],
 });

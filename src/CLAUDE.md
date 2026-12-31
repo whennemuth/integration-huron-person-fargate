@@ -29,7 +29,8 @@ Top-level files:
 - `TaskProtection.ts`: ECS task scale-in protection, so scaling in can't kill a task mid-work (exit 137).
 - `Queue.ts`: queue message types, the SQS sender and reader, and an environment-based queue simulator for local runs.
 - `ApiErrorTracking.ts` (harness `API_ERROR_TRACKING`): target API error events and throttling, persisted to the
-  statistics table. `ApiErrorRetryStrategy.ts`: retries with exponential backoff and jitter.
+  statistics table. `ApiErrorRetryStrategy.ts`: retries with exponential backoff and jitter
+  ([docs/TARGET_OUTAGES.md](../docs/TARGET_OUTAGES.md)).
 
 ## Harnesses here
 
